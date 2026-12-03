@@ -180,16 +180,38 @@ public class MPipelineHttpServer {
                 body = null;
             }
 
-            final Map<String, String> templateArgs = baseTemplateArgs();
+            // args supplied by the request: Pub/Sub push attributes, then ?args.* query parameters
+            final Map<String, String> requestArgs = new HashMap<>();
 
-            // Pub/Sub push envelope: message.data becomes the body, attributes become args
-            body = unwrapPubSubPush(body, templateArgs);
-
-            for(final Map.Entry<String, String> entry : queryParams.entrySet()) {
-                if(entry.getKey().startsWith("args.")) {
-                    templateArgs.put(entry.getKey().substring("args.".length()), entry.getValue());
+            // Pub/Sub push envelope: message.data becomes the body, attributes become args. An attribute that is not
+            // a plain value is dropped rather than refused: a 4xx makes Pub/Sub redeliver the message again and again
+            final Map<String, String> attributes = new HashMap<>();
+            body = unwrapPubSubPush(body, attributes);
+            for(final Map.Entry<String, String> entry : attributes.entrySet()) {
+                if(isPlainArg(entry.getKey(), entry.getValue())) {
+                    requestArgs.put(entry.getKey(), entry.getValue());
+                } else {
+                    LOG.warn("Pub/Sub attribute ignored as a template arg: its name or value holds one of {}", NON_PLAIN_ARG_CHARACTERS);
                 }
             }
+
+            final Map<String, String> queryArgs = new HashMap<>();
+            for(final Map.Entry<String, String> entry : queryParams.entrySet()) {
+                if(entry.getKey().startsWith("args.")) {
+                    queryArgs.put(entry.getKey().substring("args.".length()), entry.getValue());
+                }
+            }
+            final String nonPlainArg = nonPlainArg(queryArgs);
+            if(nonPlainArg != null) {
+                respondJson(exchange, 400, errorJson("INVALID",
+                        "request arg 'args." + nonPlainArg + "' must be a plain value: names and values of request args must not hold any of "
+                                + NON_PLAIN_ARG_CHARACTERS));
+                return;
+            }
+            requestArgs.putAll(queryArgs);
+
+            final Map<String, String> templateArgs = baseTemplateArgs();
+            templateArgs.putAll(requestArgs);
 
             // config and data resolution: with a config fixed at deploy time (or given by the
             // config query param), the body is the request source data; otherwise it is the config
@@ -214,8 +236,11 @@ public class MPipelineHttpServer {
                 return;
             }
 
-            final String runContext = queryParams.getOrDefault("context", context);
-            final Config.Format runFormat = queryParams.containsKey("format")
+            // a config fixed at deploy time is parsed the way it was deployed: letting the caller pick the parser
+            // (or the context) would let them force a parse error that echoes the config's contents
+            final boolean callerChoosesParsing = fixedConfigParam == null;
+            final String runContext = callerChoosesParsing ? queryParams.getOrDefault("context", context) : context;
+            final Config.Format runFormat = callerChoosesParsing && queryParams.containsKey("format")
                     ? Config.Format.valueOf(queryParams.get("format"))
                     : format;
 
@@ -256,6 +281,47 @@ public class MPipelineHttpServer {
         } finally {
             running.release();
         }
+    }
+
+    /**
+     * The characters a request arg's name or value must not hold. Request args are data: they override the config's
+     * args and are pasted as text into the config (and into its templated args) before FreeMarker evaluates it, with
+     * the {@code utils} functions (access tokens, secrets, outbound HTTP). Refusing only complete template syntax is
+     * not enough, as pasted values combine with the text around them:
+     * <ul>
+     *   <li>{@code $ # { }}: two adjacent placeholders ({@code ${args.a}${args.b}} given {@code $} and {@code {...}})
+     *   would form an interpolation;</li>
+     *   <li>{@code <}: a directive ({@code <#...>});</li>
+     *   <li>{@code ' " \}: a placeholder inside a string literal of a template expression
+     *   ({@code ${f('${args.a}')}}) would let the value close the literal and write an expression of its own.</li>
+     * </ul>
+     */
+    static final String NON_PLAIN_ARG_CHARACTERS = "$#{}<'\"\\";
+
+    static boolean isPlainArg(final String name, final String value) {
+        return isPlainArgText(name) && isPlainArgText(value);
+    }
+
+    private static boolean isPlainArgText(final String text) {
+        if(text == null) {
+            return true;
+        }
+        for(int i = 0; i < text.length(); i++) {
+            if(NON_PLAIN_ARG_CHARACTERS.indexOf(text.charAt(i)) >= 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The name of the first request arg that is not a plain value ({@link #NON_PLAIN_ARG_CHARACTERS}), or null. */
+    static String nonPlainArg(final Map<String, String> requestArgs) {
+        for(final Map.Entry<String, String> entry : requestArgs.entrySet()) {
+            if(!isPlainArg(entry.getKey(), entry.getValue())) {
+                return entry.getKey();
+            }
+        }
+        return null;
     }
 
     private Map<String, String> baseTemplateArgs() {

@@ -377,9 +377,13 @@ public final class JobReader {
             if (config != null && config.contains("feature")) {
                 try {
                     final JsonObject request = com.mercari.solution.config.Config.convertConfigJson(config, com.mercari.solution.config.Config.Format.unknown);
-                    final JsonObject result = com.mercari.solution.util.pipeline.feature.FeaturePlanService.validate(request);
+                    // the job's config was written by whoever launched it: compile it without evaluating its templates
+                    // or fetching the documents it references (both would run with the server's identity)
+                    final JsonObject result = com.mercari.solution.util.pipeline.feature.FeaturePlanService.validateWithoutReading(request);
                     if (result.has("plan") && result.getAsJsonObject("plan").has("stages")) {
                         planStages = result.getAsJsonObject("plan").getAsJsonArray("stages");
+                    } else if (result.has("error")) {
+                        warnings += "(feature plan not compiled: " + result.get("error").getAsString() + ")\n";
                     }
                 } catch (final Exception e) {
                     warnings += "(feature plan not compiled: " + e.getMessage() + ")\n";

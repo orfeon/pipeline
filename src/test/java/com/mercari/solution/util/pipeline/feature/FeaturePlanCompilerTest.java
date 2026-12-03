@@ -4241,6 +4241,42 @@ public class FeaturePlanCompilerTest {
     }
 
     @Test
+    public void testValidateWithoutReading() throws Exception {
+        final com.google.gson.JsonObject parameters = Config.convertConfigJson(SPEC, Config.Format.yaml);
+        parameters.add("sources", Config.convertConfigJson(SOURCES, Config.Format.yaml));
+        final com.google.gson.JsonObject request = new com.google.gson.JsonObject();
+        final com.google.gson.JsonArray transforms = new com.google.gson.JsonArray();
+        final com.google.gson.JsonObject step = new com.google.gson.JsonObject();
+        step.addProperty("name", "features");
+        step.addProperty("module", "feature");
+        step.add("parameters", parameters);
+        transforms.add(step);
+        request.add("transforms", transforms);
+        // a templated arg that fails when evaluated (statics is allow-listed): validate evaluates it, this does not
+        request.add("system", Config.convertConfigJson("""
+                {"args": {"probe": "${statics[\\"java.lang.System\\"].getenv()}"}}""", Config.Format.json));
+
+        Assertions.assertFalse(FeaturePlanService.validate(request).get("ok").getAsBoolean());
+        final com.google.gson.JsonObject inline = FeaturePlanService.validateWithoutReading(request);
+        Assertions.assertTrue(inline.get("ok").getAsBoolean(), inline::toString);
+
+        // a document referenced by path is read by validate, not by validateWithoutReading
+        final java.nio.file.Path file = java.nio.file.Files.createTempFile(
+                java.nio.file.Path.of("target"), "feature-sources-", ".yaml");
+        try {
+            java.nio.file.Files.writeString(file, SOURCES);
+            parameters.addProperty("sources", file.toString());
+            request.remove("system");
+            Assertions.assertTrue(FeaturePlanService.validate(request).get("ok").getAsBoolean());
+            final com.google.gson.JsonObject referenced = FeaturePlanService.validateWithoutReading(request);
+            Assertions.assertFalse(referenced.get("ok").getAsBoolean(), referenced::toString);
+            Assertions.assertTrue(referenced.get("error").getAsString().contains("is not read"), referenced::toString);
+        } finally {
+            java.nio.file.Files.deleteIfExists(file);
+        }
+    }
+
+    @Test
     public void testAdditiveLeaveNodeOutSubtractsLeafFromMainEffects() {
         // cell (n=2, Σ=2) inside main effect A (n=4, Σ=2) and root (n=8, Σ=2), λ=2, identity scale:
         // with leave-node-out the cell's rows leave A and the root, so the additive parent is 0 and the
