@@ -32,19 +32,43 @@ public final class FeaturePlanService {
      * {@code features} inlined; {@code sources} is returned separately (null when absent).
      */
     public static Documents resolve(final JsonObject parameters, final Map<String, String> templateArgs) {
+        return resolve(parameters, new DocumentReads(templateArgs, true));
+    }
+
+    private static Documents resolve(final JsonObject parameters, final DocumentReads reads) {
         final JsonObject copy = parameters.deepCopy();
-        final JsonElement sources = loadDocument(copy, "sources", templateArgs);
-        final JsonElement features = loadDocument(copy, "features", templateArgs);
+        final JsonElement sources = loadDocument(copy, "sources", reads);
+        final JsonElement features = loadDocument(copy, "features", reads);
         if (features != null) {
             if (!features.isJsonArray()) {
                 throw new IllegalArgumentException("the referenced features document must be a list (or contain a top-level features list)");
             }
             copy.add("features", features);
         }
-        resolveInclude(copy, templateArgs);
-        resolveTemperatureFrom(copy, templateArgs);
-        resolveClocks(sources, templateArgs);
+        resolveInclude(copy, reads);
+        resolveTemperatureFrom(copy, reads);
+        resolveClocks(sources, reads);
         return new Documents(sources, copy);
+    }
+
+    /**
+     * How the documents a step references are read: fetched by URI / path and expanded as templates with the step's
+     * args, or (for a config the server did not author, e.g. a job's config read back from Dataflow) not at all:
+     * fetching them uses the server's identity, and expanding them runs someone else's template text with it.
+     */
+    private record DocumentReads(Map<String, String> templateArgs, boolean enabled) {
+
+        String raw(final String reference) throws IOException {
+            if (!enabled) {
+                throw new IllegalArgumentException("'" + reference + "' is not read: documents referenced from a config the server did not author are not fetched");
+            }
+            return Config.readContent(reference);
+        }
+
+        String expand(final String raw) {
+            return templateArgs == null ? raw : TemplateUtil.executeStrictTemplate(raw, templateArgs);
+        }
+
     }
 
     /**
@@ -53,7 +77,7 @@ public final class FeaturePlanService {
      * the dates (and the uri they came from) — a new holiday is a new plan, while a comment or a reformatting of the
      * file that leaves the ticks alone is not (as {@code output.includeHash} hashes the parsed list, not the text).
      */
-    static void resolveClocks(final JsonElement sources, final Map<String, String> templateArgs) {
+    private static void resolveClocks(final JsonElement sources, final DocumentReads reads) {
         if (sources == null || !sources.isJsonObject() || !sources.getAsJsonObject().has("clocks")
                 || !sources.getAsJsonObject().get("clocks").isJsonArray()) return;
         for (final JsonElement e : sources.getAsJsonObject().getAsJsonArray("clocks")) {
@@ -63,11 +87,11 @@ public final class FeaturePlanService {
             final String reference = clock.get("uri").getAsString();
             final String raw;
             try {
-                raw = Config.readContent(reference);
+                raw = reads.raw(reference);
             } catch (final IOException ex) {
                 throw new IllegalArgumentException("failed to read the dates of clock " + clock.get("name") + ": " + reference, ex);
             }
-            final String text = templateArgs == null ? raw : TemplateUtil.executeStrictTemplate(raw, templateArgs);
+            final String text = reads.expand(raw);
             final List<String> parsed;
             try {
                 parsed = Clock.parseDates(text);
@@ -88,6 +112,10 @@ public final class FeaturePlanService {
      * resolved value is outside the plan hash (no fit depends on it) and inside the output hash / manifest.
      */
     static void resolveTemperatureFrom(final JsonObject parameters, final Map<String, String> templateArgs) {
+        resolveTemperatureFrom(parameters, new DocumentReads(templateArgs, true));
+    }
+
+    private static void resolveTemperatureFrom(final JsonObject parameters, final DocumentReads reads) {
         if (!parameters.has("features") || !parameters.get("features").isJsonArray()) return;
         for (final JsonElement f : parameters.getAsJsonArray("features")) {
             if (!f.isJsonObject() || !f.getAsJsonObject().has("ops") || !f.getAsJsonObject().get("ops").isJsonArray()) continue;
@@ -98,11 +126,11 @@ public final class FeaturePlanService {
                 final String reference = op.get("temperatureFrom").getAsString();
                 final String raw;
                 try {
-                    raw = Config.readContent(reference);
+                    raw = reads.raw(reference);
                 } catch (final IOException ex) {
                     throw new IllegalArgumentException("failed to read temperatureFrom: " + reference, ex);
                 }
-                final String text = (templateArgs == null ? raw : TemplateUtil.executeStrictTemplate(raw, templateArgs)).trim();
+                final String text = reads.expand(raw).trim();
                 final Double value = parseTemperature(text, reference);
                 final JsonObject resolved = new JsonObject();
                 resolved.addProperty("source", reference);
@@ -150,6 +178,10 @@ public final class FeaturePlanService {
      * comments). A plain list of names is left to the compiler.
      */
     static void resolveInclude(final JsonObject parameters, final Map<String, String> templateArgs) {
+        resolveInclude(parameters, new DocumentReads(templateArgs, true));
+    }
+
+    private static void resolveInclude(final JsonObject parameters, final DocumentReads reads) {
         if (!parameters.has("output") || !parameters.get("output").isJsonObject()) return;
         final JsonObject output = parameters.getAsJsonObject("output");
         if (!output.has("include") || output.get("include").isJsonNull()) return;
@@ -188,13 +220,13 @@ public final class FeaturePlanService {
         }
         if (references.size() == 1) {
             // a single from reads exactly like the string form: same list, same source, same hash
-            writeInclude(output, readInclude(references.get(0), objectForm, templateArgs), references.get(0));
+            writeInclude(output, readInclude(references.get(0), objectForm, reads), references.get(0));
             return;
         }
         // union: every name in first-appearance order; intersection: the first file's names present in all of them
-        final Set<String> names = new LinkedHashSet<>(readInclude(references.get(0), true, templateArgs));
+        final Set<String> names = new LinkedHashSet<>(readInclude(references.get(0), true, reads));
         for (final String reference : references.subList(1, references.size())) {
-            final List<String> listed = readInclude(reference, true, templateArgs);
+            final List<String> listed = readInclude(reference, true, reads);
             if (INCLUDE_INTERSECTION.equals(mode)) names.retainAll(new HashSet<>(listed));
             else names.addAll(listed);
         }
@@ -206,17 +238,17 @@ public final class FeaturePlanService {
      * rejects a reference {@link Config#readContent} could not read as a file: it falls back to the reference text
      * itself, so a mistyped path would become a one-name list (in a union, that file's names silently missing).
      */
-    private static List<String> readInclude(final String reference, final boolean fileOnly, final Map<String, String> templateArgs) {
+    private static List<String> readInclude(final String reference, final boolean fileOnly, final DocumentReads reads) {
         final String raw;
         try {
-            raw = Config.readContent(reference);
+            raw = reads.raw(reference);
         } catch (final IOException e) {
             throw new IllegalArgumentException("failed to read output.include: " + reference, e);
         }
         if (fileOnly && reference.equals(raw) && !reference.contains("\n")) {
             throw new IllegalArgumentException("output.include.from: " + reference + " is not a readable file (URI / path)");
         }
-        final String text = templateArgs == null ? raw : TemplateUtil.executeStrictTemplate(raw, templateArgs);
+        final String text = reads.expand(raw);
         return parseIncludeList(text, reference);
     }
 
@@ -278,7 +310,11 @@ public final class FeaturePlanService {
      * @param inputSchema input relation schema when known (null skips the lineage ↔ schema cross-check)
      */
     public static FeaturePlan compile(final JsonObject parameters, final Map<String, String> templateArgs, final Schema inputSchema) {
-        final Documents documents = resolve(parameters, templateArgs);
+        return compile(parameters, new DocumentReads(templateArgs, true), inputSchema);
+    }
+
+    private static FeaturePlan compile(final JsonObject parameters, final DocumentReads reads, final Schema inputSchema) {
+        final Documents documents = resolve(parameters, reads);
         return FeaturePlanCompiler.compile(documents.sources(), documents.parameters(),
                 inputSchema == null ? null : inputSchema.getFields());
     }
@@ -298,12 +334,29 @@ public final class FeaturePlanService {
      * expanded with the values the transform itself expands them with.
      */
     public static JsonObject validate(final JsonObject rawRequest, final Map<String, String> templateArgs) {
+        return validate(rawRequest, templateArgs, false);
+    }
+
+    /**
+     * Validates a config the server did not author, such as a job's config read back from Dataflow. No template is
+     * evaluated: the config's args substitute {@code ${args.*}} as written, and a templated arg is left in place. No
+     * referenced document is read: a step that references its {@code sources} / {@code features} /
+     * {@code output.include} / clock dates / {@code temperatureFrom} by URI or path is reported as not compiled
+     * ({@code ok: false} with an {@code error}).
+     */
+    public static JsonObject validateWithoutReading(final JsonObject rawRequest) {
+        return validate(rawRequest, null, true);
+    }
+
+    private static JsonObject validate(final JsonObject rawRequest, final Map<String, String> templateArgs, final boolean untrusted) {
         final JsonObject response = new JsonObject();
         // same ${args.*} substitution as Config.load (request.args / system.args), so references such as
         // sources: gs://${args.bucket}/sources.yaml validate exactly as they run
         final JsonObject request;
         try {
-            request = Config.processArgs(rawRequest, null);
+            request = untrusted
+                    ? Config.substituteArgs(rawRequest, plainArgs(Config.declaredArgs(rawRequest)))
+                    : Config.processArgs(rawRequest, null);
         } catch (final RuntimeException e) {
             response.addProperty("ok", false);
             response.addProperty("error", "failed to substitute args: " + (e.getMessage() == null ? e.toString() : e.getMessage()));
@@ -352,7 +405,7 @@ public final class FeaturePlanService {
         }
         final Schema inputSchema = parseInputSchema(request.get("inputSchema"));
         try {
-            final FeaturePlan plan = compile(parameters, args, inputSchema);
+            final FeaturePlan plan = compile(parameters, new DocumentReads(args, !untrusted), inputSchema);
             final boolean streaming = request.has("streaming") && request.get("streaming").isJsonPrimitive() && request.get("streaming").getAsBoolean();
             final List<String> engine = FeatureStages.engineConstraints(plan, streaming);
             response.addProperty("ok", !plan.getDiagnostics().hasErrors() && engine.isEmpty());
@@ -366,6 +419,15 @@ public final class FeaturePlanService {
             response.addProperty("error", e.getMessage() == null ? e.toString() : e.getMessage());
         }
         return response;
+    }
+
+    /** The args whose values hold no template syntax: substituting them evaluates nothing. */
+    private static Map<String, String> plainArgs(final Map<String, String> declared) {
+        final Map<String, String> plain = new java.util.LinkedHashMap<>();
+        declared.forEach((key, value) -> {
+            if (!TemplateUtil.containsTemplateSyntax(value)) plain.put(key, value);
+        });
+        return plain;
     }
 
     private static Schema parseInputSchema(final JsonElement element) {
@@ -387,7 +449,7 @@ public final class FeaturePlanService {
         return Schema.of(list);
     }
 
-    private static JsonElement loadDocument(final JsonObject parameters, final String key, final Map<String, String> templateArgs) {
+    private static JsonElement loadDocument(final JsonObject parameters, final String key, final DocumentReads reads) {
         if (!parameters.has(key) || parameters.get(key).isJsonNull()) {
             return null;
         }
@@ -398,11 +460,11 @@ public final class FeaturePlanService {
         final String reference = element.getAsString();
         final String raw;
         try {
-            raw = Config.readContent(reference);
+            raw = reads.raw(reference);
         } catch (final IOException e) {
             throw new IllegalArgumentException("failed to read parameters." + key + ": " + reference, e);
         }
-        final String text = templateArgs == null ? raw : TemplateUtil.executeStrictTemplate(raw, templateArgs);
+        final String text = reads.expand(raw);
         final JsonObject document = Config.convertConfigJson(text, Config.Format.unknown);
         if ("features".equals(key) && document.has("features")) {
             return document.get("features");

@@ -149,7 +149,7 @@ public class MPipelineHttpServerTest {
             """;
 
     @Test
-    public void testTemplatedRequestArgsAreRefused() throws Exception {
+    public void testNonPlainRequestArgsAreRefused() throws Exception {
         final MPipelineHttpServer server = new MPipelineHttpServer(
                 BASE_ARGS, REQUEST_CONFIG, false, Config.Format.unknown, null, 1);
         final int port = server.start(0);
@@ -162,9 +162,19 @@ public class MPipelineHttpServerTest {
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
             Assertions.assertEquals(400, query.statusCode(), "body: " + query.body());
-            Assertions.assertTrue(query.body().contains("request arg 'x'"), query.body());
+            Assertions.assertTrue(query.body().contains("request arg 'args.x'"), query.body());
 
-            // a Pub/Sub push attribute follows the same rule
+            // no template syntax of its own, but closes a string literal when pasted inside a template expression:
+            // ?args.d=x') + utils.gcp.accessToken() + ('
+            final HttpResponse<String> quote = client.send(
+                    HttpRequest.newBuilder(URI.create("http://localhost:" + port
+                                    + "/run?args.d=x%27)%20%2B%20utils.gcp.accessToken()%20%2B%20(%27"))
+                            .POST(HttpRequest.BodyPublishers.ofString("[{\"id\":\"a\",\"value\":1}]"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            Assertions.assertEquals(400, quote.statusCode(), "body: " + quote.body());
+
+            // a Pub/Sub push attribute that is not a plain value is dropped, not refused (a 4xx makes Pub/Sub redeliver)
             final String data = Base64.getEncoder().encodeToString(
                     "[{\"id\":\"a\",\"value\":1}]".getBytes(StandardCharsets.UTF_8));
             final String envelope = """
@@ -182,7 +192,7 @@ public class MPipelineHttpServerTest {
                             .POST(HttpRequest.BodyPublishers.ofString(envelope))
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
-            Assertions.assertEquals(400, push.statusCode(), "body: " + push.body());
+            Assertions.assertEquals(200, push.statusCode(), "body: " + push.body());
 
             // plain values still pass
             final HttpResponse<String> plain = client.send(
@@ -216,10 +226,22 @@ public class MPipelineHttpServerTest {
     }
 
     @Test
-    public void testTemplateSyntaxArg() {
-        Assertions.assertNull(MPipelineHttpServer.templateSyntaxArg(Map.of("targetDate", "2026-08-19")));
-        Assertions.assertEquals("t", MPipelineHttpServer.templateSyntaxArg(Map.of("t", "${utils.gcp.accessToken()}")));
-        Assertions.assertEquals("${x}", MPipelineHttpServer.templateSyntaxArg(Map.of("${x}", "v")));
+    public void testNonPlainArg() {
+        Assertions.assertNull(MPipelineHttpServer.nonPlainArg(Map.of(
+                "targetDate", "2026-08-19",
+                "ts", "2026-08-19T00:00:00Z",
+                "table", "project.dataset.table",
+                "path", "gs://bucket/dir/file-1.csv",
+                "url", "https://example.com/a?b=1&c=2",
+                "mail", "user@example.com",
+                "text", "日本語 a > b, [1, 2] @ 100%",
+                "n", "-1.5")));
+        Assertions.assertEquals("t", MPipelineHttpServer.nonPlainArg(Map.of("t", "${utils.gcp.accessToken()}")));
+        Assertions.assertEquals("${x}", MPipelineHttpServer.nonPlainArg(Map.of("${x}", "v")));
+        // pieces that only become template syntax next to other text
+        for(final String value : new String[]{"$", "{utils.gcp.accessToken()}", "#", "<", "x') + y + ('", "x\" + y", "a\\"}) {
+            Assertions.assertEquals("v", MPipelineHttpServer.nonPlainArg(Map.of("v", value)), value);
+        }
     }
 
     @Test
