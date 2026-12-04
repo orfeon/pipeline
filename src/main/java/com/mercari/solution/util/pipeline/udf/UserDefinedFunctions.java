@@ -130,7 +130,8 @@ public final class UserDefinedFunctions {
      * {@link DecayFunctions DECAY_SUM / DECAY_AVG / DECAY_COUNT},
      * {@link StatFunctions BETA_SAMPLE}, {@link MathFunctions DIV},
      * {@link ParseDateTimeFunctions PARSE_DATE / PARSE_TIME / PARSE_DATETIME /
-     * PARSE_TIMESTAMP}, and the linear-algebra/model
+     * PARSE_TIMESTAMP}, {@link JsonFunctions JSON_TO_MAP / JSON_ENTRIES},
+     * and the linear-algebra/model
      * built-ins {@link MatrixFunctions COSINE_SIMILARITY / MATRIX_MULTIPLY /
      * MATRIX_SOLVE / MAHALANOBIS / POLY_FIT / LINEAR_REG / BAYES_LINREG /
      * LINREG_PREDICT / BAYES_PREDICT / AS_DOUBLE_ARRAY}). For ARG_MAX /
@@ -161,6 +162,7 @@ public final class UserDefinedFunctions {
         sequenceFamily.addAll(MathFunctions.builtIns());
         sequenceFamily.addAll(ParseDateTimeFunctions.builtIns());
         sequenceFamily.addAll(MatrixFunctions.builtIns());
+        sequenceFamily.addAll(JsonFunctions.builtIns());
         for (final Map.Entry<String, Function> entry : sequenceFamily) {
             functions.computeIfAbsent(entry.getKey(), k -> new ArrayList<>())
                     .add(entry.getValue());

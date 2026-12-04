@@ -558,6 +558,54 @@ Query.builder()
   per evaluation at ~1.1ms each, and it drags
   quartz/disruptor/log4j-core/guava/snakeyaml onto the worker classpath.
 
+- **JSON objects as rows: `JSON_TO_MAP(json)` / `JSON_ENTRIES(json)`**
+  (`udf/JsonFunctions`, hand-built like `SEQ_MATCH`): `MAP<VARCHAR, VARCHAR>` /
+  `ARRAY<ROW(key, val)>` read in one pass (Gson `JsonReader`; values are text,
+  nested values compact JSON). They answer an **empty** map / array — never
+  NULL — for a NULL / non-object / invalid argument: the enumerable runtime
+  NPEs on the `UNNEST` of a NULL map (`SqlFunctions.flatProduct`). Keep that
+  rule for any future built-in whose result is meant for `UNNEST`. A return
+  type that depends on an argument (`JSON_TO_MAP(s, 'DOUBLE')`) is not
+  expressible through `ScalarFunction.getReturnType` — add a suffixed variant
+  (as `SEQ_FOLD_INT`) if a typed map is ever needed; `CAST(map AS MAP<VARCHAR,
+  DOUBLE>)` validates but fails at execution (ClassCastException). Tests:
+  `QueryJsonFunctionsTest`.
+
+- **Correlated `ARRAY(SELECT ... FROM UNNEST(col))` sub-queries and joins
+  (Calcite 1.40 limits, probed 2026-12):**
+  - `SqlToRelConverter` runs with `withRelBuilderConfigTransform(c ->
+    c.withBloat(-1))` (`Query.plan`): with the default bloat its RelBuilder
+    merges the outer Project into the Project of a WITH table / derived table
+    without remapping the sub-query's `$cor` field references →
+    `ArrayIndexOutOfBoundsException` in `RelBuilder.project_` at plan time.
+    Do not remove it (`QueryNestedOutputTest#testArraySubqueryOverWithTable`,
+    `QueryTest#testArraySubqueryOverWithTableOfLookupJoin`). It does not
+    cost the lookup join anything: `Project(Project(Scan))` of a lookup table
+    behind a derived / WITH table is merged by the Volcano rules before
+    `LookupJoinRule` matches (`QueryTest#testLookupThroughDerivedAndWithTables`;
+    20 shapes compared with bloat 100 vs -1, the only difference being the
+    fixed one). The LATERAL block planner (`LookupLateralRuntime`) keeps the
+    default converter config on purpose: a block with a sub-query or a join
+    is never claimed by `LookupLateralJoinRule` (chain over one scan only),
+    so the merge problem cannot arise there.
+  - Still failing (documented in query.md "Limitations"): the sub-query in the
+    select list of a SELECT whose FROM is itself an UNNEST join or a lookup join (nested
+    Correlates: `RelFieldTrimmer` remaps the wrong `$cor` → "UNNEST argument
+    must be a collection" / "Required columns {n} not subset of left
+    columns"), and — over a WITH table that is a join — a sub-query that
+    reads a second column of that table (wrong field index in generated
+    code). Turning the trim program off (`Programs.standard(provider,
+    false)` + `Hook.PROGRAM`) fixes the first shape but breaks
+    `LookupLateralJoin` plans (`ProjectRemoveRule` errors in
+    `QueryLateralTest` / `QuerySessionTest`); a planner-wide bloat -1
+    `Context` changes nothing. Nested ARRAY sub-queries (no join) are fine.
+
+- **Type system**: `CalciteSchemaUtil.TYPE_SYSTEM`
+  (`shouldConvertRaggedUnionTypesToVarying`) is used by `Query.plan` and the
+  LATERAL block planner — with `RelDataTypeSystem.DEFAULT`, `'ab'` / `'abc'`
+  in CASE / UNION branches make a `CHAR(3)` and the shorter value comes out
+  space-padded.
+
 - **Never register a UDAF under a standard-operator name, and never register
   same-name same-arity overloads with heterogeneous parameter types.** Both
   crash validation with `AssertionError: ANY` from

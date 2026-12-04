@@ -667,6 +667,39 @@ public class QueryTest {
     }
 
     @Test
+    public void testLiteralsOfDifferentLengthsAreNotPadded() {
+        // Character literals of different lengths in the branches of a CASE or a UNION make
+        // a varying type: the shorter value is not padded with spaces to the longest.
+        final Query branches = Query.of("INPUT", inputSchema(), """
+                SELECT
+                  CASE WHEN i.qty > 0 THEN 'x' ELSE 'xyz' END AS c,
+                  CONCAT('[', IF(i.qty > 0, 'x', 'xyz'), ']') AS f,
+                  COALESCE(CAST(NULL AS VARCHAR), 'x', 'xyz') AS n
+                FROM INPUT AS i
+                """);
+        final Query union = Query.of("INPUT", inputSchema(), """
+                SELECT '\u99ac\u9023' AS kind, i.qty FROM INPUT AS i
+                UNION ALL
+                SELECT '\u30ef\u30a4\u30c9' AS kind, i.qty FROM INPUT AS i
+                """);
+        final MElement input = MElement.of(Map.of("userId", 1L, "qty", 1L), TIMESTAMP);
+        branches.setup();
+        union.setup();
+        try {
+            final MElement output = branches.execute(List.of(input), TIMESTAMP).getFirst();
+            Assertions.assertEquals("x", output.getAsString("c"));
+            Assertions.assertEquals("[x]", output.getAsString("f"));
+            Assertions.assertEquals("x", output.getAsString("n"));
+
+            Assertions.assertEquals(List.of("\u99ac\u9023", "\u30ef\u30a4\u30c9"),
+                    union.execute(List.of(input), TIMESTAMP).stream().map(o -> o.getAsString("kind")).toList());
+        } finally {
+            branches.teardown();
+            union.teardown();
+        }
+    }
+
+    @Test
     public void testBuiltinCurrentDateFunction() {
         // CURRENT_DATE_ is registered by default.
         final Query query = Query.builder()
@@ -799,6 +832,92 @@ public class QueryTest {
                 }
                 Assertions.assertTrue(String.valueOf(root.getMessage()).contains(entry.getValue()),
                         entry.getKey() + ": unexpected message: " + root.getMessage());
+            } finally {
+                query.teardown();
+            }
+        }
+    }
+
+    @Test
+    public void testLookupThroughDerivedAndWithTables() {
+        // A lookup table reached through a subquery in FROM or a WITH table is still joined by
+        // key: the projections over the scan are merged by the planner (the SQL-to-rel
+        // converter itself does not merge projections, see Query.plan).
+        for (final String sql : List.of(
+                "SELECT i.userId AS userId, u.name AS name FROM INPUT AS i JOIN (SELECT userId, name FROM mem.users) AS u ON u.userId = i.userId",
+                "SELECT i.userId AS userId, u.nm AS name FROM INPUT AS i JOIN (SELECT userId AS uid, name AS nm FROM mem.users) AS u ON u.uid = i.userId",
+                "SELECT i.userId AS userId, u.nm AS name FROM INPUT AS i JOIN (SELECT t.uid, t.nm FROM (SELECT userId AS uid, name AS nm, price FROM mem.users) AS t) AS u ON u.uid = i.userId",
+                "SELECT i.userId AS userId, u.name AS name FROM INPUT AS i JOIN (SELECT * FROM mem.users) AS u ON u.userId = i.userId",
+                "WITH u AS (SELECT userId, name FROM mem.users) SELECT i.userId AS userId, u.name AS name FROM INPUT AS i JOIN u ON u.userId = i.userId",
+                "WITH a AS (SELECT * FROM mem.users), u AS (SELECT userId, name FROM a) SELECT i.userId AS userId, u.name AS name FROM INPUT AS i JOIN u ON u.userId = i.userId",
+                "SELECT a.uid AS userId, u.nm AS name FROM (SELECT userId AS uid FROM INPUT WHERE qty > 0) AS a JOIN (SELECT userId AS uid, name AS nm FROM mem.users) AS u ON u.uid = a.uid",
+                // the join inside a WITH table, projected twice above it
+                "WITH j AS (SELECT i.userId, u.name AS nm, u.price AS price FROM INPUT AS i JOIN mem.users AS u ON u.userId = i.userId), k AS (SELECT userId, nm, price * 2 AS p2 FROM j) SELECT userId, nm AS name FROM k WHERE p2 > 0",
+                // a correlated LATERAL block with nested subqueries
+                "SELECT i.userId AS userId, s.nm AS name FROM INPUT AS i JOIN LATERAL (SELECT t.nm FROM (SELECT u.name AS nm, u.price AS p FROM mem.users AS u WHERE u.userId = i.userId) AS t ORDER BY t.p DESC LIMIT 1) AS s ON TRUE")) {
+            final MemoryLookupSource source = usersSource();
+            final Query query = Query.builder()
+                    .withInput("INPUT", inputSchema())
+                    .withSource(source)
+                    .withSql(sql)
+                    .build();
+            query.setup();
+            try {
+                final List<MElement> outputs = query.execute(List.of(
+                        MElement.of(Map.of("userId", 1L, "qty", 2L), TIMESTAMP),
+                        MElement.of(Map.of("userId", 3L, "qty", 5L), TIMESTAMP)), TIMESTAMP);
+                Assertions.assertEquals(1, outputs.size(), sql);
+                Assertions.assertEquals(1L, outputs.getFirst().getAsLong("userId"), sql);
+                Assertions.assertEquals("alice", outputs.getFirst().getAsString("name"), sql);
+                Assertions.assertEquals(1, source.lookupCount, sql);
+            } finally {
+                query.teardown();
+            }
+        }
+    }
+
+    @Test
+    public void testArraySubqueryOverWithTableOfLookupJoin() {
+        // An ARRAY subquery over an array column of a lookup table: the lookup join (plain or
+        // a LATERAL block) goes in a WITH table, the subquery over that table.
+        final Schema schema = Schema.of(List.of(
+                Schema.Field.of("userId", Schema.FieldType.INT64),
+                Schema.Field.of("name", Schema.FieldType.STRING),
+                Schema.Field.of("laps", Schema.FieldType.array(Schema.FieldType.INT64))));
+        for (final String sql : List.of(
+                """
+                WITH t AS (
+                  SELECT i.userId, u.name AS name, u.laps AS laps
+                  FROM INPUT AS i JOIN mem.users AS u ON u.userId = i.userId)
+                SELECT t.userId, t.name, ARRAY(SELECT l * 2 FROM UNNEST(t.laps) AS l) AS laps2 FROM t
+                """,
+                """
+                WITH t AS (
+                  SELECT i.userId, s.name AS name, s.laps AS laps
+                  FROM INPUT AS i
+                  JOIN LATERAL (SELECT u.name AS name, u.laps AS laps FROM mem.users AS u WHERE u.userId = i.userId) AS s ON TRUE)
+                SELECT t.userId, t.name, ARRAY(SELECT l * 2 FROM UNNEST(t.laps) AS l) AS laps2 FROM t
+                """)) {
+            final MemoryLookupSource source = new MemoryLookupSource("mem")
+                    .withTable("users", schema,
+                            List.of(LookupKey.primaryKey(List.of("userId"))),
+                            List.of(
+                                    new Object[]{1L, "alice", List.of(10L, 20L)},
+                                    new Object[]{2L, "bob", List.of(30L)}));
+            final Query query = Query.builder()
+                    .withInput("INPUT", inputSchema())
+                    .withSource(source)
+                    .withSql(sql)
+                    .build();
+            query.setup();
+            try {
+                final List<MElement> outputs = query.execute(List.of(
+                        MElement.of(Map.of("userId", 1L, "qty", 2L), TIMESTAMP),
+                        MElement.of(Map.of("userId", 3L, "qty", 5L), TIMESTAMP)), TIMESTAMP);
+                Assertions.assertEquals(
+                        List.of(Map.of("userId", 1L, "name", "alice", "laps2", List.of(20L, 40L))),
+                        outputs.stream().map(MElement::asPrimitiveMap).toList(), sql);
+                Assertions.assertEquals(1, source.lookupCount, sql);
             } finally {
                 query.teardown();
             }

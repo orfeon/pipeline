@@ -11,6 +11,20 @@ import java.util.*;
 
 public class CalciteSchemaUtil {
 
+    /**
+     * The type system of the per-element SQL engine: Calcite's default, except that
+     * character (and binary) values of different lengths combine into a varying type.
+     * By default {@code 'ab'} and {@code 'abc'} in the branches of a {@code UNION} or a
+     * {@code CASE} make a {@code CHAR(3)} column, whose shorter values are padded with
+     * trailing spaces.
+     */
+    public static final RelDataTypeSystem TYPE_SYSTEM = new RelDataTypeSystemImpl() {
+        @Override
+        public boolean shouldConvertRaggedUnionTypesToVarying() {
+            return true;
+        }
+    };
+
     public static RelDataType convertSchema(final Schema schema, final RelDataTypeFactory relDataTypeFactory) {
         final List<RelDataTypeField> fields = new ArrayList<>(schema.countFields());
         for (int i = 0; i < schema.countFields(); i++) {

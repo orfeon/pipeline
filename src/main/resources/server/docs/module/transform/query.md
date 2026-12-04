@@ -96,6 +96,11 @@ Any other use of a lookup table — a standalone scan (`FROM db.table` without t
   - Rebuild an array of structs with a multi-column `ARRAY` subquery — the column aliases become the field names: `ARRAY(SELECT e.id AS id, e.price / 10e0 AS price FROM UNNEST(i.items) AS e WHERE e.price > 0) AS items`.
   - Build a single struct with `CAST(ROW(a, b) AS ROW(x BIGINT, y DOUBLE)) AS s`. A bare `ROW(a, b)` has no field names and is rejected at pipeline construction, as an unaliased column is. BigQuery's `STRUCT(a AS x)` and `SELECT AS STRUCT` are not supported by the parser.
   - An array directly inside an array (`ARRAY[i.a, i.b]` over array columns) is rejected at pipeline construction; put the inner array in a struct field.
+- An **`ARRAY` subquery next to a join** is limited. When the `FROM` of a `SELECT` is a join — an `UNNEST` join (`FROM INPUT AS i CROSS JOIN UNNEST(i.items) AS e`) or a join to a lookup table — an `ARRAY(SELECT ... FROM UNNEST(<column>) ...)` in its select list fails at pipeline construction (`UNNEST argument must be a collection`, `Required columns ... not subset of left columns`, or an error of the generated code). A correlated LATERAL block over a lookup table cannot hold such a subquery (or an `UNNEST` join) either: it is refused as a scan of the lookup table. Two forms work:
+  - Do the join in a `WITH` table (or a subquery in `FROM`) and write the `ARRAY` subquery over that table. The subquery can then refer to one column of the table — the array (or JSON text) it expands — and to nothing else of it: `WITH t AS (SELECT i.id, e.name AS name, i.laps AS laps FROM INPUT AS i CROSS JOIN UNNEST(i.items) AS e) SELECT t.id, t.name, ARRAY(SELECT l * 2 FROM UNNEST(t.laps) AS l) AS laps FROM t`. The same goes for an array column of a lookup table: the lookup join (or the LATERAL block, returning the column) in the `WITH` table, the subquery over it.
+  - Nest the subqueries instead of joining: `ARRAY(SELECT e.name AS name, ARRAY(SELECT ... FROM UNNEST(e.values) AS v) AS vs FROM UNNEST(i.items) AS e)`.
+
+  Without a join in the `FROM`, a subquery can refer to any number of columns of the row.
 - Lookup sources are read at pipeline construction time to derive table metadata (JDBC `DatabaseMetaData`, Spanner `INFORMATION_SCHEMA`), so the machine that launches the pipeline needs connectivity to them; workers reuse the serialized metadata. (`sideinput` sources take their schema from the pipeline itself, and `datastore` / `firestore` / `rest` tables declare their columns in configuration — none of these need launcher connectivity.)
 - Lookups must be **read-only and idempotent** — a lookup may run many times, in any order, and per-bundle retries repeat it. Never point a REST table at a side-effecting endpoint.
 - `MATCH_RECOGNIZE` is **not supported** (the underlying Calcite enumerable runtime cannot execute it). For per-element sequence patterns, use the built-in `SEQ_MATCH` function (below), or `ORDER BY`/`LIMIT`/aggregation over the collection (optionally in a LATERAL block).
@@ -669,6 +674,8 @@ Module-specific functions, registered for every query:
 | `LINREG_PREDICT(model, features)` | Apply a `LINEAR_REG` result (or any `[intercept, b1, ...]` coefficient array) to a feature vector (`DOUBLE`) — **train on the history rows and predict the current element in one statement**: `LINREG_PREDICT(LINEAR_REG(h.y, ARRAY[h.x1, h.x2]), ARRAY[i.x1, i.x2])` under `GROUP BY i.x1, i.x2` (per-element evaluation: grouping by the current element's columns keeps them in scope alongside the aggregate). NULL model (empty fit) → NULL. |
 | `BAYES_LINREG(y, xs, priorPrecision [, noiseVar])` | **Aggregate**: Bayesian linear regression with an isotropic Gaussian prior `N(0, priorPrecision⁻¹ I)` over all coefficients (intercept included). With `noiseVar` the posterior is exact; without it the noise variance is estimated from the ridge-fit residuals (`RSS / max(1, n − k)`). The opaque result carries the posterior mean **and covariance** — consume with `BAYES_PREDICT`. Same accumulation/NULL rules as `LINEAR_REG`. |
 | `BAYES_PREDICT(model, features)` | Posterior-predictive `[mean, sd]` (`ARRAY<DOUBLE>`, observation noise included) of a `BAYES_LINREG` model at a feature vector — **uncertainty-aware forecasts** for downstream decisions (order quantities, alert thresholds). NULL model → NULL. |
+| `JSON_TO_MAP(json)` | The members of a JSON object as a `MAP<VARCHAR, VARCHAR>` — the type `UNNEST` expands into one row per key (see [JSON objects as rows](#json-objects-as-rows-json_to_map--json_entries) below). Of a repeated key the last value is kept. |
+| `JSON_ENTRIES(json)` | The members of a JSON object as an `ARRAY<ROW(key VARCHAR, val VARCHAR)>` in document order, repeated keys included. |
 | `AS_DOUBLE_ARRAY(v)` | Re-types an opaque numeric collection (a `LINEAR_REG` result, an `ARRAY_COMPACT`ed numeric array) into a projectable `ARRAY<DOUBLE>`. |
 
 For the value of one column at the row where another column is maximal/minimal ("the latest status per key"), use the **standard** `ARG_MAX(value, key)` / `ARG_MIN(value, key)` aggregates — they run natively, return the value's own type and ignore NULL keys.
@@ -697,6 +704,33 @@ UNNEST(SEQ_MATCH(
   'UP: $amount > PREV($amount)'
 )) AS m
 ```
+
+### JSON objects as rows (`JSON_TO_MAP` / `JSON_ENTRIES`)
+
+The standard JSON functions return text only (`JSON_KEYS` is the *text* of an array), and `UNNEST` takes a map or an array. `JSON_TO_MAP` and `JSON_ENTRIES` turn a JSON object whose keys are data — `{"1-2": 3.5, "1-3": 12.0}` — into such a value, reading the text once whatever the number of keys. The argument is a string or a `json` column.
+
+```sql
+-- One row per key
+SELECT i.raceId, m.k AS pair, CAST(m.v AS DOUBLE) AS odds
+FROM INPUT AS i CROSS JOIN UNNEST(JSON_TO_MAP(i.odds)) AS m(k, v)
+
+-- One array of structs per element
+SELECT i.raceId,
+  ARRAY(SELECT m.k AS pair, CAST(m.v AS DOUBLE) AS odds
+        FROM UNNEST(JSON_TO_MAP(i.odds)) AS m(k, v)) AS odds
+FROM INPUT AS i
+
+-- An array of JSON objects (one per time point): rows per point and key
+SELECT i.raceId, p.ord AS point, m.k AS pair, CAST(m.v AS DOUBLE) AS odds
+FROM INPUT AS i
+CROSS JOIN UNNEST(i.series) WITH ORDINALITY AS p(js, ord)
+CROSS JOIN UNNEST(JSON_TO_MAP(p.js)) AS m(k, v)
+```
+
+- **Values are text**, to be cast after the expansion (`CAST(m.v AS DOUBLE)`): a string without its quotes, a number as it is written (`1.40` stays `'1.40'`), `true` / `false`, a nested object or array as compact JSON text (pass it to `JSON_TO_MAP` / `JSON_VALUE` again), and JSON `null` as `NULL`. Cast the values one by one: `CAST(JSON_TO_MAP(x) AS MAP<VARCHAR, DOUBLE>)` is accepted but fails at execution.
+- The map can also be used as it is: `JSON_TO_MAP(i.odds)['1-2']`, or as an output column (a `map` of strings; `JSON_ENTRIES` gives an array of `key` / `val` structs).
+- `JSON_ENTRIES` keeps the document order and repeated keys, and is an array (`CARDINALITY`, `arr[i]`): `UNNEST(JSON_ENTRIES(i.odds)) AS e` gives `e.key` and `e.val` (`val`, as `value` is a reserved word).
+- The result is **empty, not `NULL`**, when the argument is `NULL`, is not a JSON object (an array, a scalar) or is not valid JSON, so that `UNNEST` gives no row: `CROSS JOIN UNNEST(...)` drops the element and `LEFT JOIN UNNEST(...) ON TRUE` keeps it with `NULL` columns. Test `x IS JSON OBJECT` to tell an empty object from the other cases.
 
 ## Standard SQL function reference
 
@@ -756,7 +790,7 @@ Division differs from BigQuery in two ways:
 
 ### Type conversion & JSON
 
-`CAST` `SAFE_CAST` `TYPEOF` `CONVERT` — JSON: `JSON_VALUE` `JSON_QUERY` `JSON_EXISTS` `JSON_OBJECT` `JSON_ARRAY` `JSON_TYPE` `JSON_DEPTH` `JSON_KEYS` `JSON_LENGTH` `JSON_PRETTY` `JSON_INSERT` `JSON_REPLACE` `JSON_REMOVE` `JSON_SET` `JSON_STORAGE_SIZE` `IS [NOT] JSON [VALUE|OBJECT|ARRAY|SCALAR]`
+`CAST` `SAFE_CAST` `TYPEOF` `CONVERT` — JSON: `JSON_VALUE` `JSON_QUERY` `JSON_EXISTS` `JSON_OBJECT` `JSON_ARRAY` `JSON_TYPE` `JSON_DEPTH` `JSON_KEYS` `JSON_LENGTH` `JSON_PRETTY` `JSON_INSERT` `JSON_REPLACE` `JSON_REMOVE` `JSON_SET` `JSON_STORAGE_SIZE` `IS [NOT] JSON [VALUE|OBJECT|ARRAY|SCALAR]` — plus the built-ins `JSON_TO_MAP` / `JSON_ENTRIES` (above), which return a map / an array for `UNNEST`
 
 ### Not available
 

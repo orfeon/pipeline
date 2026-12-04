@@ -40,7 +40,6 @@ import org.apache.beam.vendor.calcite.v1_40_0.org.apache.calcite.rel.type.RelDat
 import org.apache.beam.vendor.calcite.v1_40_0.org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.beam.vendor.calcite.v1_40_0.org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.beam.vendor.calcite.v1_40_0.org.apache.calcite.rel.type.RelDataTypeFieldImpl;
-import org.apache.beam.vendor.calcite.v1_40_0.org.apache.calcite.rel.type.RelDataTypeSystem;
 import org.apache.beam.vendor.calcite.v1_40_0.org.apache.calcite.rel.type.RelRecordType;
 import org.apache.beam.vendor.calcite.v1_40_0.org.apache.calcite.rel.type.StructKind;
 import org.apache.beam.vendor.calcite.v1_40_0.org.apache.calcite.rex.RexBuilder;
@@ -858,7 +857,7 @@ public class Query implements Serializable {
             final List<LookupLateralRuntime> runtimes,
             final String sql) throws Exception {
 
-        final RelDataTypeFactory typeFactory = new JavaTypeFactoryImpl(RelDataTypeSystem.DEFAULT);
+        final RelDataTypeFactory typeFactory = new JavaTypeFactoryImpl(CalciteSchemaUtil.TYPE_SYSTEM);
 
         final Properties properties = new Properties();
         properties.setProperty(CalciteConnectionProperty.CASE_SENSITIVE.camelName(), "false");
@@ -896,7 +895,13 @@ public class Query implements Serializable {
         final SqlToRelConverter converter = new SqlToRelConverter(
                 noopViewExpander(), validator, catalogReader, cluster,
                 StandardConvertletTable.INSTANCE,
-                SqlToRelConverter.config().withTrimUnusedFields(false).withExpand(false));
+                // bloat -1: the converter's RelBuilder must not merge a Project into the
+                // Project under it. Merging one that holds a correlated sub-query — an
+                // ARRAY(SELECT ... FROM UNNEST(t.col)) over a WITH table that is itself a
+                // join — leaves the correlation's field references pointing into the old
+                // row type (an ArrayIndexOutOfBoundsException out of RelBuilder.project).
+                SqlToRelConverter.config().withTrimUnusedFields(false).withExpand(false)
+                        .withRelBuilderConfigTransform(c -> c.withBloat(-1)));
         RelRoot root = converter.convertQuery(validated, false, true);
         // Deliberately NOT flattenTypes(root.rel, true) (PlannerImpl does; stock
         // JDBC prepare does not): the flattener rewrites any reference to a
