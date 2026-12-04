@@ -95,7 +95,7 @@ public class DebugSink extends Sink {
         final Schema inputSchema = Union.createUnionSchema(inputs);
 
         final WriteFilesResult<Void> results = input
-                .apply("Debug", Debug.create(inputSchema, workDirPath, getName(), errorHandler));
+                .apply("Debug", Debug.create(inputSchema, workDirPath, getName(), getFailFast(), errorHandler));
 
         return MCollectionTuple
                 .done(PDone.in(inputs.getPipeline()));

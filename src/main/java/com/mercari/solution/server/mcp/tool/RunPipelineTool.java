@@ -28,8 +28,11 @@ import jakarta.servlet.ServletContext;
         Results are returned in JSON format. If the pipeline definition has errors, the error content is
         output in 'error' attribute: 'error.message' (and 'error.messages') is the reason, first; when an
         API call failed, 'error.causes' holds the exception chain (with context such as the query text) and
-        'error.stackTrace' the stack trace. A real run returns the debug outputs in 'outputs' and 'metrics';
-        it is meant for small local data, not for production-sized inputs.
+        'error.stackTrace' the stack trace. A real run returns 'metrics' and, in 'outputs', the records each
+        debug sink received: [{name: the sink's name, records: [{timestamp, data: the record}], schema}].
+        To see the records of a step, give it a sink of module 'debug' (inputs: [the step]); a record the
+        output cannot hold fails the run with the reason. It is meant for small local data, not for
+        production-sized inputs.
         """,
     inputSchema = """
         {
@@ -78,7 +81,7 @@ import jakarta.servlet.ServletContext;
             },
             "outputs": {
               "type": "array",
-              "description": "real run only: debug outputs"
+              "description": "real run only: per debug sink {name, records: [{timestamp, data}], schema}"
             }
           },
           "required": ["status"]
