@@ -172,6 +172,9 @@ public final class LookupLateralRuntime implements AutoCloseable {
                 .operatorTable(UserDefinedFunctions.libraryOperatorTable())
                 // the outer query's type system (no padded CHAR out of a CASE / UNION)
                 .typeSystem(CalciteSchemaUtil.TYPE_SYSTEM)
+                // The converter config is the default one, without the outer query's bloat -1:
+                // a block is a chain over one scan (LookupLateralJoinRule), so it holds no
+                // correlated sub-query for a merged projection to break.
                 .build();
         this.planner = Frameworks.getPlanner(config);
         try {

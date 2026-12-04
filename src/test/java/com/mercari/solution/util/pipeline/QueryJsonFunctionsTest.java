@@ -167,6 +167,19 @@ public class QueryJsonFunctionsTest {
         }
         Assertions.assertEquals(Map.of(), evaluate(query, "{}").getFirst().get("m"));
 
+        // Text that is not JSON inside a nested value is refused as it is at the top level
+        // (an unquoted name, single quotes, an empty array element, a comment, NaN).
+        for (final String odds : List.of(
+                "{b: 1}", "{\"a\": {b: 1}, \"c\": 2}", "{\"a\": {'b': 1}}", "{\"a\": [1,,2]}",
+                "{\"a\": [1, /* x */ 2]}", "{\"a\": [NaN]}", "{\"a\": {\"b\": 1}, \"c\": [1, 2}")) {
+            final Map<String, Object> output = evaluate(query, odds).getFirst();
+            Assertions.assertEquals(Map.of(), output.get("m"), "JSON_TO_MAP of: " + odds);
+            Assertions.assertEquals(List.of(), output.get("es"), "JSON_ENTRIES of: " + odds);
+        }
+        // ... and a valid nested value is its compact text
+        Assertions.assertEquals(Map.of("a", "{\"b\":[1,2.50,null]}", "c", "2"),
+                evaluate(query, "{\"a\": {\"b\": [1, 2.50, null]}, \"c\": 2}").getFirst().get("m"));
+
         // the element is dropped by a CROSS JOIN and kept by a LEFT JOIN
         final String from = "SELECT i.id, m.k FROM INPUT AS i %s JOIN UNNEST(JSON_TO_MAP(i.odds)) AS m(k, v) %s";
         Assertions.assertEquals(List.of(),

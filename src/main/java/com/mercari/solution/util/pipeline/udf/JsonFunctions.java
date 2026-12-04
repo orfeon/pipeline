@@ -1,6 +1,8 @@
 package com.mercari.solution.util.pipeline.udf;
 
-import com.google.gson.JsonParser;
+import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.TypeAdapter;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import org.apache.beam.vendor.calcite.v1_40_0.org.apache.calcite.adapter.enumerable.CallImplementor;
@@ -57,6 +59,13 @@ import java.util.function.BiConsumer;
  */
 public class JsonFunctions {
 
+    /**
+     * Reads a nested object / array. Not {@code JsonParser.parseReader}: that one switches
+     * the reader to lenient for the value, so text that is not JSON ({@code {"a": {b: 1}}})
+     * would be accepted inside a value while it is refused at the top level.
+     */
+    private static final TypeAdapter<JsonElement> ELEMENT = new Gson().getAdapter(JsonElement.class);
+
     private JsonFunctions() {
     }
 
@@ -93,7 +102,7 @@ public class JsonFunctions {
                     // nextString answers a number as it is written
                     case STRING, NUMBER -> value = reader.nextString();
                     case BOOLEAN -> value = String.valueOf(reader.nextBoolean());
-                    default -> value = JsonParser.parseReader(reader).toString();
+                    default -> value = ELEMENT.read(reader).toString();
                 }
                 consumer.accept(name, value);
             }

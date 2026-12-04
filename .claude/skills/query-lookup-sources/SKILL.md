@@ -578,9 +578,18 @@ Query.builder()
     merges the outer Project into the Project of a WITH table / derived table
     without remapping the sub-query's `$cor` field references →
     `ArrayIndexOutOfBoundsException` in `RelBuilder.project_` at plan time.
-    Do not remove it (`QueryNestedOutputTest#testArraySubqueryOverWithTable`).
+    Do not remove it (`QueryNestedOutputTest#testArraySubqueryOverWithTable`,
+    `QueryTest#testArraySubqueryOverWithTableOfLookupJoin`). It does not
+    cost the lookup join anything: `Project(Project(Scan))` of a lookup table
+    behind a derived / WITH table is merged by the Volcano rules before
+    `LookupJoinRule` matches (`QueryTest#testLookupThroughDerivedAndWithTables`;
+    20 shapes compared with bloat 100 vs -1, the only difference being the
+    fixed one). The LATERAL block planner (`LookupLateralRuntime`) keeps the
+    default converter config on purpose: a block with a sub-query or a join
+    is never claimed by `LookupLateralJoinRule` (chain over one scan only),
+    so the merge problem cannot arise there.
   - Still failing (documented in query.md "Limitations"): the sub-query in the
-    select list of a SELECT whose FROM is itself an UNNEST join (nested
+    select list of a SELECT whose FROM is itself an UNNEST join or a lookup join (nested
     Correlates: `RelFieldTrimmer` remaps the wrong `$cor` → "UNNEST argument
     must be a collection" / "Required columns {n} not subset of left
     columns"), and — over a WITH table that is a join — a sub-query that
