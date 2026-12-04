@@ -37,6 +37,7 @@ public class Config implements Serializable {
     // set by parse, never read from a config: transient keeps them out of the config JSON
     private transient String launchContent;
     private transient Map<String, String> envArgs;
+    private transient boolean importsReadEnvironment;
     private String resource;
 
     // system
@@ -137,6 +138,11 @@ public class Config implements Serializable {
      */
     public Map<String, String> getEnvArgs() {
         return envArgs != null ? envArgs : Map.of();
+    }
+
+    /** True when an arg of this config, or of a config it imports, comes from the environment. */
+    public boolean readsEnvironment() {
+        return !getEnvArgs().isEmpty() || importsReadEnvironment;
     }
 
     public void validate() {
@@ -496,6 +502,7 @@ public class Config implements Serializable {
                 for(final String path : i.getFiles()) {
                     final String configPath = (i.getBase() == null ? "" : i.getBase()) + path;
                     final Config importConfig = load(configPath, config.system.context, format, i.args, env);
+                    config.importsReadEnvironment = config.importsReadEnvironment || importConfig.readsEnvironment();
                     if(importConfig.getSources() != null) {
                         sources.addAll(importConfig.getSources()
                                 .stream()

@@ -285,6 +285,53 @@ public class ConfigArgsEnvTest {
         Assertions.assertEquals("it's \"quoted\"", elements(parse(config, Map.of(), Map.of("MPIPELINE_ENV_NOTE", "it's \"quoted\""))).getFirst());
     }
 
+    @Test
+    public void testWarnsWhenTasksWouldDoTheSameWork() throws Exception {
+        final String plain = """
+                sources:
+                  - name: input
+                    module: create
+                    parameters:
+                      elements: [1]
+                """;
+        final Config same = parse(plain, Map.of(), Map.of());
+        Assertions.assertFalse(same.readsEnvironment());
+        // one of several tasks, and nothing in the config tells them apart
+        final String warning = ArgsEnv.sameWorkWarning(Map.of("BATCH_TASK_COUNT", "8", "BATCH_TASK_INDEX", "3"), same);
+        Assertions.assertNotNull(warning);
+        Assertions.assertTrue(warning.contains("one of 8 tasks (BATCH_TASK_COUNT=8)"), warning);
+        Assertions.assertTrue(warning.contains("${env.BATCH_TASK_INDEX!'0'}"), warning);
+        Assertions.assertTrue(ArgsEnv.sameWorkWarning(Map.of("CLOUD_RUN_TASK_COUNT", "2"), same).contains("${env.CLOUD_RUN_TASK_INDEX!'0'}"));
+        Assertions.assertTrue(ArgsEnv.sameWorkWarning(Map.of("AWS_BATCH_JOB_ARRAY_SIZE", "2"), same).contains("${env.AWS_BATCH_JOB_ARRAY_INDEX!'0'}"));
+
+        // a single task, no task count, or a count that is not a number: nothing to say
+        Assertions.assertNull(ArgsEnv.sameWorkWarning(Map.of("BATCH_TASK_COUNT", "1"), same));
+        Assertions.assertNull(ArgsEnv.sameWorkWarning(Map.of(), same));
+        Assertions.assertNull(ArgsEnv.sameWorkWarning(Map.of("BATCH_TASK_COUNT", "many"), same));
+        Assertions.assertNull(ArgsEnv.sameWorkWarning(Map.of("BATCH_TASK_COUNT", "8"), Config.empty()));
+
+        // a config that reads the environment tells its tasks apart, also when the variable is one of its own
+        final Map<String, String> task = Map.of("BATCH_TASK_COUNT", "3", "BATCH_TASK_INDEX", "1");
+        Assertions.assertNull(ArgsEnv.sameWorkWarning(task, parse(CONFIG, Map.of(), task)));
+        final String own = plain.replace("sources:", "system:\n  args:\n    region: \"${env.MPIPELINE_ENV_REGION!'tokyo'}\"\nsources:");
+        Assertions.assertNull(ArgsEnv.sameWorkWarning(task, parse(own, Map.of(), task)));
+
+        // ... or when an imported config does
+        final java.nio.file.Path dir = java.nio.file.Path.of("target/config-args-env-test");
+        java.nio.file.Files.createDirectories(dir);
+        java.nio.file.Files.writeString(dir.resolve("imported.yaml"), own);
+        final String importing = """
+                system:
+                  imports:
+                    - base: "%s/"
+                      files: ["imported.yaml"]
+                """.formatted(dir.toString().replace('\\', '/'));
+        final Config imports = parse(importing, Map.of(), task);
+        Assertions.assertTrue(imports.getEnvArgs().isEmpty());
+        Assertions.assertTrue(imports.readsEnvironment());
+        Assertions.assertNull(ArgsEnv.sameWorkWarning(task, imports));
+    }
+
     private static String messages(final Throwable e) {
         final StringBuilder sb = new StringBuilder();
         for(Throwable t = e; t != null; t = t.getCause()) {

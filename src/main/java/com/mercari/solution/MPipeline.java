@@ -101,6 +101,11 @@ public class MPipeline {
                 pipelineOptions.getFormat(),
                 args);
 
+        final String sameWorkWarning = ArgsEnv.sameWorkWarning(System.getenv(), config);
+        if(sameWorkWarning != null) {
+            LOG.warn(sameWorkWarning);
+        }
+
         Options.setOptions(pipelineOptions, config.getOptions());
 
         final Pipeline pipeline = Pipeline.create(pipelineOptions);

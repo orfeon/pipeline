@@ -9,6 +9,7 @@ import freemarker.template.TemplateModelException;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -62,7 +63,45 @@ public final class ArgsEnv {
             "AWS_BATCH_JOB_ARRAY_INDEX",
             "AWS_BATCH_JOB_ARRAY_SIZE");
 
+    /** The variables that tell a process how many tasks its job runs. */
+    static final List<String> TASK_COUNT_NAMES = List.of(
+            "BATCH_TASK_COUNT",
+            "CLOUD_RUN_TASK_COUNT",
+            "AWS_BATCH_JOB_ARRAY_SIZE");
+
     private ArgsEnv() {}
+
+    /**
+     * What to tell the operator when this process is one of several tasks of a job and its config reads nothing
+     * from the environment: every task then runs the same pipeline on the same input. Null when there is
+     * nothing to say. A warning and not an error — tasks that compete for a shared queue are meant to be alike.
+     */
+    public static String sameWorkWarning(final Map<String, String> env, final Config config) {
+        if(env == null || config == null || Boolean.TRUE.equals(config.getEmpty()) || config.readsEnvironment()) {
+            return null;
+        }
+        for(final String name : TASK_COUNT_NAMES) {
+            final String value = env.get(name);
+            if(value == null) {
+                continue;
+            }
+            final int count;
+            try {
+                count = Integer.parseInt(value.strip());
+            } catch (final NumberFormatException e) {
+                continue;
+            }
+            if(count > 1) {
+                return "This process is one of " + count + " tasks (" + name + "=" + count + ") and its config reads no"
+                        + " environment variable: every task runs the same pipeline on the same input. Unless the tasks"
+                        + " are meant to compete for the same input (a queue), make the config select a part per task with"
+                        + " an arg that reads the task's environment, e.g. taskIndex: \"${env."
+                        + name.replace("TASK_COUNT", "TASK_INDEX").replace("ARRAY_SIZE", "ARRAY_INDEX") + "!'0'}\","
+                        + " and write to a destination per task";
+            }
+        }
+        return null;
+    }
 
     public static boolean isReadable(final String name) {
         if(name == null) {

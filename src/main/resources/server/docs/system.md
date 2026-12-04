@@ -111,6 +111,9 @@ sinks:
 - Every task runs the whole pipeline, so the config is responsible for the tasks not doing the same work
   twice: select a distinct part of the input per task, and write to a distinct destination per task (include
   the index in the output path or table name), as in the example above. A retried task gets the same index.
+  A process that is one of several tasks (`BATCH_TASK_COUNT`, `CLOUD_RUN_TASK_COUNT` or
+  `AWS_BATCH_JOB_ARRAY_SIZE` above 1) and whose config reads nothing from the environment logs a warning at
+  startup. Job definitions: [Cloud Batch](deploy/cloud-batch.md), [Cloud Run Jobs](deploy/cloud-run-jobs.md#run-parallel-tasks).
 
 Since `system.context` is ordinary config text, an env-derived arg can also choose which modules run
 (see [context](#context)): `context: "${args.mode}"` with
