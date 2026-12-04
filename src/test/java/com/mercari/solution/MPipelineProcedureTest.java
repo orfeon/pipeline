@@ -73,6 +73,15 @@ public class MPipelineProcedureTest {
                     Map.of("MPIPELINE_CONFIG", " "), classpath("classpath-" + name, Map.of(name, config)));
             Assertions.assertEquals(List.of("--runner=SparkRunner", "--config=" + config), List.of(args), name);
         }
+
+        // the same jar listed through a parent and a child class loader is one config, not two
+        final Path dir = Path.of(DIR, "classpath-twice");
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve("mpipeline-config.yaml"), config, StandardCharsets.UTF_8);
+        final URL[] urls = {dir.toUri().toURL()};
+        final String[] args = MPipelineProcedure.pipelineArgs(new String[0], Map.of(),
+                new URLClassLoader(urls, new URLClassLoader(urls, null)));
+        Assertions.assertEquals(List.of("--runner=SparkRunner", "--config=" + config), List.of(args));
     }
 
     @Test

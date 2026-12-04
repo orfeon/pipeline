@@ -114,7 +114,8 @@ CALL `{project}.{dataset}.daily_load`('2026-12-04');
 * A parameter the config does not read has no effect: the caller reaches the pipeline only through the
   args the config declares.
 * The value must be a plain value — one holding any of `$ # { } < ' " \` is refused, which rules out
-  arrays and structs. A `NULL` parameter reads as not set, so the default after `!` applies.
+  structs and arrays that hold strings. An array of numbers or booleans holds none of these and arrives as
+  its JSON text (`[1,2]`). A `NULL` parameter reads as not set, so the default after `!` applies.
 * Give a default so that the same config also loads where the variable is not set (a local run, a dry
   run, the Pipeline Builder).
 * Output (`OUT` / `INOUT`) parameters are not supported.

@@ -9,6 +9,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -43,7 +44,17 @@ public class MPipelineProcedure {
     static final String DEFAULT_RUNNER = "SparkRunner";
 
     public static void main(final String[] args) throws IOException {
-        MPipeline.main(pipelineArgs(args, System.getenv(), MPipelineProcedure.class.getClassLoader()));
+        MPipeline.main(pipelineArgs(args, System.getenv(), configClassLoader()));
+    }
+
+    /**
+     * Where the jars of {@code jar_uris} are looked up: Spark adds them to the class loader it sets as the
+     * thread's context one, which need not be the one that loaded this class (the bundled jar may sit on the
+     * driver's own classpath).
+     */
+    private static ClassLoader configClassLoader() {
+        final ClassLoader context = Thread.currentThread().getContextClassLoader();
+        return context != null ? context : MPipelineProcedure.class.getClassLoader();
     }
 
     /**
@@ -87,10 +98,14 @@ public class MPipelineProcedure {
             return fromEnv.strip();
         }
 
-        final List<URL> found = new ArrayList<>();
+        // one file reached through a parent and a child class loader is listed twice: it is still one config
+        final Map<String, URL> byLocation = new LinkedHashMap<>();
         for(final String name : CONFIG_RESOURCES) {
-            found.addAll(Collections.list(classLoader.getResources(name)));
+            for(final URL url : Collections.list(classLoader.getResources(name))) {
+                byLocation.putIfAbsent(url.toExternalForm(), url);
+            }
         }
+        final List<URL> found = new ArrayList<>(byLocation.values());
         if(found.isEmpty()) {
             throw new IllegalStateException("no config: a procedure fixes its config where it is created. Set the property"
                     + " spark.dataproc.driverEnv." + ENV_CONFIG + " in the procedure's OPTIONS(properties=[...]) to a config"

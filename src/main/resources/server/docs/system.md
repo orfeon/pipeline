@@ -79,7 +79,7 @@ sinks:
 
   | variables | set by |
   |-----------|--------|
-  | `BATCH_TASK_INDEX`, `BATCH_TASK_COUNT` | Cloud Batch |
+  | `BATCH_TASK_INDEX`, `BATCH_TASK_COUNT`, `BATCH_TASK_RETRY_ATTEMPT` | Cloud Batch |
   | `CLOUD_RUN_TASK_INDEX`, `CLOUD_RUN_TASK_COUNT`, `CLOUD_RUN_TASK_ATTEMPT`, `CLOUD_RUN_EXECUTION`, `CLOUD_RUN_JOB` | Cloud Run jobs |
   | `JOB_COMPLETION_INDEX` | Kubernetes indexed Job |
   | `AWS_BATCH_JOB_ARRAY_INDEX`, `AWS_BATCH_JOB_ARRAY_SIZE`, `AWS_BATCH_JOB_ATTEMPT`, `AWS_BATCH_JOB_ID` | AWS Batch |
@@ -93,7 +93,8 @@ sinks:
   `CALL mydataset.my_pipeline('2026-12-04')`. BigQuery passes the value JSON encoded; it is decoded for you — a
   string arrives without its quotes, a number or boolean as its text, and a `NULL` parameter reads as not set.
   The value is supplied by whoever calls the procedure, so it must be a plain value: one holding any of
-  `$ # { } < ' " \` (which includes arrays and structs) is refused. How to create such a procedure, with its
+  `$ # { } < ' " \` is refused — a struct and an array holding strings among them. An array of numbers or
+  booleans holds none of these and arrives as its JSON text (`[1,2]`). How to create such a procedure, with its
   config fixed, is in [Run Pipeline as a BigQuery stored procedure for Apache Spark](deploy/bigquery-spark-procedure.md).
 - A variable that is not set makes the config fail to load, unless the expression gives a default with `!`
   (`${env.BATCH_TASK_INDEX!'0'}`). Give one whenever the config is also loaded where the variable is not set:

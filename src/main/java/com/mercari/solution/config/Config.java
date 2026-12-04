@@ -824,13 +824,16 @@ public class Config implements Serializable {
                 try {
                     value = TemplateUtil.executeStrictTemplate(entryValue, data);
                 } catch (final RuntimeException e) {
-                    if(envModel.missing().isEmpty() || !(e.getCause() instanceof freemarker.core.InvalidReferenceException)) {
+                    final List<String> unset = e.getCause() instanceof freemarker.core.InvalidReferenceException reference
+                            ? blamedEnvReads(reference.getBlamedExpressionString(), envModel.missing())
+                            : List.of();
+                    if(unset.isEmpty()) {
                         throw e;
                     }
                     throw new IllegalArgumentException("args." + entry.getKey() + " reads environment variable "
-                            + String.join(", ", envModel.missing()) + ", which is not set in this process. Give it a default"
+                            + String.join(", ", unset) + ", which is not set in this process. Give it a default"
                             + " for where it is not set (a local run, a validation), e.g. ${env."
-                            + envModel.missing().iterator().next() + "!'0'}", e);
+                            + unset.getFirst() + "!'0'}", e);
                 }
                 if(fromEnv || envModel.wasRead()) {
                     envArgs.put(entry.getKey(), entry.getValue());
@@ -842,6 +845,26 @@ public class Config implements Serializable {
             resolved.put(entry.getKey(), value);
         }
         return new ResolvedArgs(resolved, envArgs);
+    }
+
+    /**
+     * The unset environment variables an undefined-reference failure is about: those the expression the template
+     * engine blames reads. An unset variable read with a default is among {@code missing} too and is not what
+     * failed, so a failure elsewhere in the same value (an undeclared arg) keeps its own message.
+     */
+    private static List<String> blamedEnvReads(final String blamedExpression, final Set<String> missing) {
+        if(blamedExpression == null) {
+            // nothing to tell them apart by
+            return List.copyOf(missing);
+        }
+        final List<String> blamed = new ArrayList<>();
+        for(final String name : missing) {
+            // the name as a whole: MPIPELINE_ENV_A is not read by env.MPIPELINE_ENV_AB
+            if(Pattern.compile("(?<![A-Za-z0-9_])" + Pattern.quote(name) + "(?![A-Za-z0-9_])").matcher(blamedExpression).find()) {
+                blamed.add(name);
+            }
+        }
+        return blamed;
     }
 
     /**

@@ -49,6 +49,7 @@ public final class ArgsEnv {
             // Cloud Batch
             "BATCH_TASK_INDEX",
             "BATCH_TASK_COUNT",
+            "BATCH_TASK_RETRY_ATTEMPT",
             // Cloud Run jobs
             "CLOUD_RUN_JOB",
             "CLOUD_RUN_EXECUTION",

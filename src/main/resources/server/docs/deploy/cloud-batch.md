@@ -104,7 +104,8 @@ sees that). What differs per task is its environment, which a config reads in an
 
 ### By task index
 
-Batch sets `BATCH_TASK_INDEX` (0-based) and `BATCH_TASK_COUNT` in every task:
+Batch sets `BATCH_TASK_INDEX` (0-based) and `BATCH_TASK_COUNT` in every task (and `BATCH_TASK_RETRY_ATTEMPT`,
+0 on a task's first attempt):
 
 ```yaml
 system:

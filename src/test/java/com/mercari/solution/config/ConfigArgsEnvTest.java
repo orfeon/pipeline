@@ -79,6 +79,30 @@ public class ConfigArgsEnvTest {
         final String message = messages(e);
         Assertions.assertTrue(message.contains("args.taskIndex reads environment variable BATCH_TASK_INDEX"), message);
         Assertions.assertTrue(message.contains("${env.BATCH_TASK_INDEX!'0'}"), message);
+
+        // however the variable is written
+        for(final String read : List.of("${env.BIGQUERY_PROC_PARAM.target_date}", "${env['BIGQUERY_PROC_PARAM.target_date']}",
+                "${(env.BIGQUERY_PROC_PARAM.target_date)?upper_case}")) {
+            final String procedure = CONFIG.replace("${env.BATCH_TASK_INDEX!'0'}", read);
+            final String procedureMessage = messages(Assertions.assertThrows(Throwable.class, () -> parse(procedure, Map.of(), Map.of())));
+            Assertions.assertTrue(procedureMessage.contains(
+                    "args.taskIndex reads environment variable BIGQUERY_PROC_PARAM.target_date, which is not set"), procedureMessage);
+        }
+    }
+
+    @Test
+    public void testAnotherFailureIsNotBlamedOnAnUnsetVariable() {
+        // the unset variable has its default: what fails is the arg nobody declared
+        final String config = CONFIG.replace("${env.BATCH_TASK_INDEX!'0'}", "${env.BATCH_TASK_INDEX!'0'}-${args.undeclared}");
+        final String message = messages(Assertions.assertThrows(Throwable.class, () -> parse(config, Map.of(), Map.of())));
+        Assertions.assertFalse(message.contains("which is not set in this process"), message);
+        Assertions.assertFalse(message.contains("reads environment variable"), message);
+
+        // and of two unset variables, only the one without a default is named
+        final String two = CONFIG.replace("${env.BATCH_TASK_INDEX!'0'}", "${env.BATCH_TASK_INDEX!'0'}-${env.MPIPELINE_ENV_STAGE}");
+        final String twoMessage = messages(Assertions.assertThrows(Throwable.class, () -> parse(two, Map.of(), Map.of())));
+        Assertions.assertTrue(twoMessage.contains("args.taskIndex reads environment variable MPIPELINE_ENV_STAGE, which is not set"), twoMessage);
+        Assertions.assertTrue(twoMessage.contains("${env.MPIPELINE_ENV_STAGE!'0'}"), twoMessage);
     }
 
     @Test
@@ -109,6 +133,10 @@ public class ConfigArgsEnvTest {
         Assertions.assertFalse(config2.getContent().contains("s3cret"));
 
         Assertions.assertTrue(ArgsEnv.isReadable("CLOUD_RUN_TASK_INDEX"));
+        // the attempt of a retried task, on each platform that tells it
+        Assertions.assertTrue(ArgsEnv.isReadable("BATCH_TASK_RETRY_ATTEMPT"));
+        Assertions.assertTrue(ArgsEnv.isReadable("CLOUD_RUN_TASK_ATTEMPT"));
+        Assertions.assertTrue(ArgsEnv.isReadable("AWS_BATCH_JOB_ATTEMPT"));
         Assertions.assertTrue(ArgsEnv.isReadable("MPIPELINE_ENV_STAGE"));
         Assertions.assertFalse(ArgsEnv.isReadable("MPIPELINE_ENV_"));
         Assertions.assertFalse(ArgsEnv.isReadable("MPIPELINE_CONFIG"));
@@ -273,6 +301,7 @@ public class ConfigArgsEnvTest {
                 "\"x') + utils.gcp.accessToken() + ('\"",
                 "\"a\\\"b\"",
                 "{\"a\": 1}",
+                "[\"a\",\"b\"]",
                 "\"<#assign x = 1>\"")) {
             final Throwable e = Assertions.assertThrows(Throwable.class, () -> parse(PROCEDURE_CONFIG, Map.of(),
                     Map.of("BIGQUERY_PROC_PARAM.target_date", value)), value);
@@ -280,6 +309,9 @@ public class ConfigArgsEnvTest {
             Assertions.assertTrue(message.contains("BIGQUERY_PROC_PARAM.target_date must be a plain value"), message);
             Assertions.assertFalse(message.contains("accessToken"), message);
         }
+        // an array of numbers holds none of the refused characters: it arrives as its JSON text
+        Assertions.assertEquals("[1,2]", elements(parse(PROCEDURE_CONFIG, Map.of(),
+                Map.of("BIGQUERY_PROC_PARAM.target_date", "[1,2]"))).getFirst());
         // the operator's own variables are not held to it: they are trusted like the container arguments
         final String config = PROCEDURE_CONFIG.replace("${env.BIGQUERY_PROC_PARAM.target_date!'2026-01-01'}", "${env.MPIPELINE_ENV_NOTE!''}");
         Assertions.assertEquals("it's \"quoted\"", elements(parse(config, Map.of(), Map.of("MPIPELINE_ENV_NOTE", "it's \"quoted\""))).getFirst());
