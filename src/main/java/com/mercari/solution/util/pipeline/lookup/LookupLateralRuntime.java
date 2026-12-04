@@ -170,6 +170,8 @@ public final class LookupLateralRuntime implements AutoCloseable {
                 // Match the outer query's operator surface (ARRAY_AGG etc.);
                 // the planner chains the catalog reader for schema UDFs itself.
                 .operatorTable(UserDefinedFunctions.libraryOperatorTable())
+                // the outer query's type system (no padded CHAR out of a CASE / UNION)
+                .typeSystem(CalciteSchemaUtil.TYPE_SYSTEM)
                 .build();
         this.planner = Frameworks.getPlanner(config);
         try {

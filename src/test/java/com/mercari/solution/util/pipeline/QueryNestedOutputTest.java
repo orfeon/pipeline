@@ -336,4 +336,37 @@ public class QueryNestedOutputTest {
         Assertions.assertEquals(1L, first.get("umaban"));
         Assertions.assertNull(first.get("note"));
     }
+
+    @Test
+    public void testArraySubqueryOverWithTable() {
+        // An ARRAY subquery over a column of a WITH table that is itself a join: the outer
+        // projection must not be merged into the table's (the correlation would be lost).
+        final List<Map<String, Object>> expected = List.of(
+                Map.of("id", "a", "umaban", 1L, "laps2", List.of(240L, 0L, 236L)),
+                Map.of("id", "a", "umaban", 2L, "laps2", List.of(240L, 0L, 236L)));
+        for (final String sql : List.of(
+                """
+                WITH t AS (
+                  SELECT i.id, e.Umaban AS umaban, i.laps AS laps
+                  FROM INPUT AS i CROSS JOIN UNNEST(i.info) AS e)
+                SELECT t.id, t.umaban, ARRAY(SELECT l * 2 FROM UNNEST(t.laps) AS l) AS laps2
+                FROM t
+                """,
+                // through two WITH tables
+                """
+                WITH a AS (SELECT i.id, i.laps AS laps, i.info AS info FROM INPUT AS i),
+                     b AS (SELECT a.id, e.Umaban AS umaban, a.laps AS laps FROM a CROSS JOIN UNNEST(a.info) AS e)
+                SELECT b.id, b.umaban, ARRAY(SELECT l * 2 FROM UNNEST(b.laps) AS l) AS laps2
+                FROM b
+                """)) {
+            final Query query = Query.of("INPUT", inputSchema(), sql);
+            query.setup();
+            try {
+                Assertions.assertEquals(expected, query.execute(List.of(input()), TIMESTAMP).stream()
+                        .map(MElement::asPrimitiveMap).toList(), sql);
+            } finally {
+                query.teardown();
+            }
+        }
+    }
 }

@@ -667,6 +667,39 @@ public class QueryTest {
     }
 
     @Test
+    public void testLiteralsOfDifferentLengthsAreNotPadded() {
+        // Character literals of different lengths in the branches of a CASE or a UNION make
+        // a varying type: the shorter value is not padded with spaces to the longest.
+        final Query branches = Query.of("INPUT", inputSchema(), """
+                SELECT
+                  CASE WHEN i.qty > 0 THEN 'x' ELSE 'xyz' END AS c,
+                  CONCAT('[', IF(i.qty > 0, 'x', 'xyz'), ']') AS f,
+                  COALESCE(CAST(NULL AS VARCHAR), 'x', 'xyz') AS n
+                FROM INPUT AS i
+                """);
+        final Query union = Query.of("INPUT", inputSchema(), """
+                SELECT '\u99ac\u9023' AS kind, i.qty FROM INPUT AS i
+                UNION ALL
+                SELECT '\u30ef\u30a4\u30c9' AS kind, i.qty FROM INPUT AS i
+                """);
+        final MElement input = MElement.of(Map.of("userId", 1L, "qty", 1L), TIMESTAMP);
+        branches.setup();
+        union.setup();
+        try {
+            final MElement output = branches.execute(List.of(input), TIMESTAMP).getFirst();
+            Assertions.assertEquals("x", output.getAsString("c"));
+            Assertions.assertEquals("[x]", output.getAsString("f"));
+            Assertions.assertEquals("x", output.getAsString("n"));
+
+            Assertions.assertEquals(List.of("\u99ac\u9023", "\u30ef\u30a4\u30c9"),
+                    union.execute(List.of(input), TIMESTAMP).stream().map(o -> o.getAsString("kind")).toList());
+        } finally {
+            branches.teardown();
+            union.teardown();
+        }
+    }
+
+    @Test
     public void testBuiltinCurrentDateFunction() {
         // CURRENT_DATE_ is registered by default.
         final Query query = Query.builder()
