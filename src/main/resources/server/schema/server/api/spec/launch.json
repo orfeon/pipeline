@@ -130,7 +130,7 @@
             "taskCount": {
               "type": "integer",
               "title": "Task count",
-              "description": "Number of tasks (each runs the same pipeline; keep 1 unless the pipeline shards itself)",
+              "description": "Number of tasks (each runs the same pipeline; keep 1 unless the config shards itself by task, with args that read ${env.CLOUD_RUN_TASK_INDEX} / ${env.CLOUD_RUN_TASK_COUNT})",
               "default": 1
             },
             "env": {
@@ -244,7 +244,7 @@
             "taskCount": {
               "type": "integer",
               "title": "Task count",
-              "description": "Number of tasks (each runs the same pipeline; keep 1 unless the pipeline shards itself)",
+              "description": "Number of tasks (each runs the same pipeline; keep 1 unless the config shards itself by task, with args that read ${env.CLOUD_RUN_TASK_INDEX} / ${env.CLOUD_RUN_TASK_COUNT})",
               "default": 1
             },
             "env": {

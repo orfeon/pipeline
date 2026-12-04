@@ -101,6 +101,11 @@ public class MPipeline {
                 pipelineOptions.getFormat(),
                 args);
 
+        final String sameWorkWarning = ArgsEnv.sameWorkWarning(System.getenv(), config);
+        if(sameWorkWarning != null) {
+            LOG.warn(sameWorkWarning);
+        }
+
         Options.setOptions(pipelineOptions, config.getOptions());
 
         final Pipeline pipeline = Pipeline.create(pipelineOptions);
@@ -133,13 +138,16 @@ public class MPipeline {
         }
 
         final PipelineResult result = pipeline.run();
-        if(runner == Runner.direct || runner == Runner.prism) {
+        if(runner == Runner.direct || runner == Runner.prism || runner == Runner.spark) {
             // These runners execute the job inside this process: a non-blocking submission (Prism's job
             // service; direct with blockOnRun=false) would be killed by the JVM exiting here, and a
-            // Cloud Run Job would report success having processed nothing. Dataflow must return right
-            // after submission (the FlexTemplate launcher's exit is not the job's end), and flink /
-            // spark / portable keep their own attached / detached semantics (an attached run() blocks
-            // by itself; a detached submission is the caller's choice to not wait).
+            // Cloud Run Job would report success having processed nothing. Spark belongs here too: this
+            // process is the driver, and SparkRunner.run() hands the pipeline to a background thread and
+            // returns, so a failure would stay in a Future nobody reads — the driver would exit 0 and a
+            // BigQuery procedure CALL or a Dataproc batch would report success for a pipeline that failed.
+            // Dataflow must return right after submission (the FlexTemplate launcher's exit is not the
+            // job's end), and flink / portable keep their own attached / detached semantics (an attached
+            // run() blocks by itself; a detached submission is the caller's choice to not wait).
             final PipelineResult.State state = result.waitUntilFinish();
             LOG.info("Pipeline finished with state: {}", state);
             if(!PipelineResult.State.DONE.equals(state)) {

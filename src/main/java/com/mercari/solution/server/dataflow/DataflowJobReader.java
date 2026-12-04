@@ -196,7 +196,9 @@ public class DataflowJobReader {
      * <p>
      * The values are listed as the job's config holds them and are never evaluated: whoever launched the job wrote
      * that text, and evaluating its templates here would run it with the server's identity (access tokens,
-     * secrets). A config launched through this server already holds its resolved values.
+     * secrets). A config launched through this server already holds its resolved values, except the args that
+     * read the environment ({@code ${env.<NAME>}}): the server leaves those to the process that runs the config,
+     * so they are listed as declared and said to be so.
      */
     static String formatTemplateArgs(final String config) {
         try {
@@ -208,6 +210,12 @@ public class DataflowJobReader {
             }
             final StringBuilder sb = new StringBuilder("\n## Template args (the values the job was launched with)\n");
             args.forEach((name, value) -> sb.append("- ").append(name).append(": ").append(value).append("\n"));
+            if (args.values().stream().anyMatch(value -> value != null && value.contains("${")
+                    && (value.contains("env.") || value.contains("env[")))) {
+                sb.append("\nAn arg that reads `${env.<NAME>}` is shown as declared, not as a value: the process that")
+                        .append(" loaded the config (on Dataflow the Flex Template launcher) resolved it from its own")
+                        .append(" environment, where a variable that is not set takes the default after `!`.\n");
+            }
             return sb.toString();
         } catch (final Throwable e) {
             return "";

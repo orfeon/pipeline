@@ -34,6 +34,10 @@ public class Config implements Serializable {
     private String version;
     private String description;
     private String content;
+    // set by parse, never read from a config: transient keeps them out of the config JSON
+    private transient String launchContent;
+    private transient Map<String, String> envArgs;
+    private transient boolean importsReadEnvironment;
     private String resource;
 
     // system
@@ -116,6 +120,29 @@ public class Config implements Serializable {
 
     public String getContent() {
         return content;
+    }
+
+    /**
+     * The config text to hand to another process that will run it (a launched job, the tasks of a job): the same
+     * as {@link #getContent}, except that the args derived from environment variables ({@link #getEnvArgs}) keep
+     * their declaration and their {@code ${args.<name>}} placeholders, for the process that runs the config to
+     * resolve against its own environment. {@link #getContent} states what this process resolved them to.
+     */
+    public String getLaunchContent() {
+        return launchContent != null ? launchContent : content;
+    }
+
+    /**
+     * The args whose value comes from the environment of the process that loads the config
+     * ({@code ${env.<NAME>}}, directly or through another arg), with their declaration as written.
+     */
+    public Map<String, String> getEnvArgs() {
+        return envArgs != null ? envArgs : Map.of();
+    }
+
+    /** True when an arg of this config, or of a config it imports, comes from the environment. */
+    public boolean readsEnvironment() {
+        return !getEnvArgs().isEmpty() || importsReadEnvironment;
     }
 
     public void validate() {
@@ -322,12 +349,17 @@ public class Config implements Serializable {
     }
 
     public static Config load(final String configParam, final String context, final Format format, final Map<String, String> args) throws IOException {
+        return load(configParam, context, format, args, ArgsEnv.process());
+    }
+
+    /** @param env the environment {@code ${env.<NAME>}} reads in args values, instead of this process's own. */
+    public static Config load(final String configParam, final String context, final Format format, final Map<String, String> args, final Map<String, String> env) throws IOException {
         final String content = readContent(configParam);
         if(content == null) {
             // a subscription config resource with no message available yields an empty pipeline
             return empty();
         }
-        return parse(content, context, format, args);
+        return parse(content, context, format, args, env);
     }
 
     /**
@@ -392,16 +424,27 @@ public class Config implements Serializable {
     }
 
     public static Config parse(final String configText, final String context, final Format format, final Map<String, String> templateArgs) {
+        return parse(configText, context, format, templateArgs, ArgsEnv.process());
+    }
+
+    /** @param env the environment {@code ${env.<NAME>}} reads in args values, instead of this process's own. */
+    public static Config parse(final String configText, final String context, final Format format, final Map<String, String> templateArgs, final Map<String, String> env) {
         try {
             JsonObject jsonObject = convertConfigJson(configText, format);
 
             // the modules' runtime template arguments: config defaults (args / system.args) overridden by the
             // load-time args — the same values that substitute ${args.*} over the config text
             final Map<String, String> moduleArgs;
+            final Map<String, String> envArgs;
+            final String launchContent;
             try {
-                moduleArgs = resolveArgs(jsonObject, templateArgs);
-                jsonObject = substituteArgs(jsonObject, moduleArgs); // evaluated once: templated args (dates, uuids) stay consistent
+                final JsonObject declared = jsonObject;
+                final ResolvedArgs resolved = resolveArgs(declared, templateArgs, env);
+                moduleArgs = resolved.values();
+                envArgs = resolved.envArgs();
+                jsonObject = substituteArgs(declared, moduleArgs); // evaluated once: templated args (dates, uuids) stay consistent
                 writeResolvedArgs(jsonObject, moduleArgs);
+                launchContent = envArgs.isEmpty() ? null : launchContent(declared, moduleArgs, envArgs.keySet());
             } catch (Throwable e) {
                 throw new IllegalModuleException("", "pipeline", e);
             }
@@ -458,7 +501,8 @@ public class Config implements Serializable {
             for(final Import i : config.getSystem().getImports()) {
                 for(final String path : i.getFiles()) {
                     final String configPath = (i.getBase() == null ? "" : i.getBase()) + path;
-                    final Config importConfig = load(configPath, config.system.context, format, i.args);
+                    final Config importConfig = load(configPath, config.system.context, format, i.args, env);
+                    config.importsReadEnvironment = config.importsReadEnvironment || importConfig.readsEnvironment();
                     if(importConfig.getSources() != null) {
                         sources.addAll(importConfig.getSources()
                                 .stream()
@@ -509,6 +553,8 @@ public class Config implements Serializable {
             config.setFailureSinks(failureSinks);
 
             config.content = jsonObject.toString();
+            config.launchContent = launchContent;
+            config.envArgs = envArgs;
 
             return config;
         } catch (Throwable e) {
@@ -571,6 +617,35 @@ public class Config implements Serializable {
                 }
             }
         }
+    }
+
+    /**
+     * The characters an arg supplied as data by a caller (a serve-mode request arg, a procedure parameter read
+     * from the environment) must not hold. Such a value overrides or becomes an arg, and args are pasted as text
+     * into the config and into later templated args before FreeMarker evaluates them, with the {@code utils}
+     * functions (access tokens, secrets, outbound HTTP). Refusing only complete template syntax is not enough,
+     * as pasted values combine with the text around them:
+     * <ul>
+     *   <li>{@code $ # { }}: two adjacent placeholders ({@code ${args.a}${args.b}} given {@code $} and {@code {...}})
+     *   would form an interpolation;</li>
+     *   <li>{@code <}: a directive ({@code <#...>});</li>
+     *   <li>{@code ' " \}: a placeholder inside a string literal of a template expression
+     *   ({@code ${f('${args.a}')}}) would let the value close the literal and write an expression of its own.</li>
+     * </ul>
+     */
+    public static final String NON_PLAIN_ARG_CHARACTERS = "$#{}<'\"\\";
+
+    /** True when the text holds none of {@link #NON_PLAIN_ARG_CHARACTERS} (null included). */
+    public static boolean isPlainArgText(final String text) {
+        if(text == null) {
+            return true;
+        }
+        for(int i = 0; i < text.length(); i++) {
+            if(NON_PLAIN_ARG_CHARACTERS.indexOf(text.charAt(i)) >= 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static Map<String, String> extractArgs(final String[] args) {
@@ -700,6 +775,24 @@ public class Config implements Serializable {
      * arguments ({@code ${<name>}} inside module templates such as a BigQuery query).
      */
     public static Map<String, String> resolveArgs(final JsonObject configJson, final Map<String, String> paramsArgs) {
+        return resolveArgs(configJson, paramsArgs, ArgsEnv.process()).values();
+    }
+
+    /**
+     * The outcome of resolving a config's args.
+     *
+     * @param values the effective template arguments
+     * @param envArgs those whose value comes from the environment — a template that read {@code ${env.<NAME>}}
+     *                (set or not), or one that refers to such an arg — with their declaration as written
+     */
+    record ResolvedArgs(Map<String, String> values, Map<String, String> envArgs) {}
+
+    /**
+     * {@link #resolveArgs(JsonObject, Map)} against the given environment: a templated value may read the
+     * variables {@link ArgsEnv} allows as {@code ${env.<NAME>}}, so that processes sharing a config and args
+     * (the tasks of a job) resolve it differently.
+     */
+    static ResolvedArgs resolveArgs(final JsonObject configJson, final Map<String, String> paramsArgs, final Map<String, String> env) {
         final Map<String, String> args = declaredArgs(configJson);
 
         if(paramsArgs != null && !paramsArgs.isEmpty()) {
@@ -707,8 +800,9 @@ public class Config implements Serializable {
         }
 
         final Map<String, String> resolved = new LinkedHashMap<>();
+        final Map<String, String> envArgs = new LinkedHashMap<>();
         if(args.isEmpty()) {
-            return resolved;
+            return new ResolvedArgs(resolved, envArgs);
         }
 
         final Map<String,String> values = new LinkedHashMap<>();
@@ -716,17 +810,75 @@ public class Config implements Serializable {
             final String value;
             if(TemplateUtil.isTemplateText(entry.getValue())) {
                 String entryValue = entry.getValue();
+                boolean fromEnv = false;
                 for(final Map.Entry<String, String> ventry : values.entrySet()) {
+                    if(!fromEnv && entryValue.contains(ventry.getKey())) {
+                        final String name = ventry.getKey().substring("${args.".length(), ventry.getKey().length() - 1);
+                        fromEnv = envArgs.containsKey(name);
+                    }
                     entryValue = entryValue.replaceAll(Pattern.quote(ventry.getKey()), java.util.regex.Matcher.quoteReplacement(ventry.getValue()));
                 }
-                value = TemplateUtil.executeStrictTemplate(entryValue, values);
+                final ArgsEnv.Model envModel = new ArgsEnv.Model(env);
+                final Map<String, Object> data = new LinkedHashMap<>(values);
+                data.put("env", envModel);
+                try {
+                    value = TemplateUtil.executeStrictTemplate(entryValue, data);
+                } catch (final RuntimeException e) {
+                    final List<String> unset = e.getCause() instanceof freemarker.core.InvalidReferenceException reference
+                            ? blamedEnvReads(reference.getBlamedExpressionString(), envModel.missing())
+                            : List.of();
+                    if(unset.isEmpty()) {
+                        throw e;
+                    }
+                    throw new IllegalArgumentException("args." + entry.getKey() + " reads environment variable "
+                            + String.join(", ", unset) + ", which is not set in this process. Give it a default"
+                            + " for where it is not set (a local run, a validation), e.g. ${env."
+                            + unset.getFirst() + "!'0'}", e);
+                }
+                if(fromEnv || envModel.wasRead()) {
+                    envArgs.put(entry.getKey(), entry.getValue());
+                }
             } else {
                 value = entry.getValue();
             }
             values.put("${args." + entry.getKey() + "}", value);
             resolved.put(entry.getKey(), value);
         }
-        return resolved;
+        return new ResolvedArgs(resolved, envArgs);
+    }
+
+    /**
+     * The unset environment variables an undefined-reference failure is about: those the expression the template
+     * engine blames reads. An unset variable read with a default is among {@code missing} too and is not what
+     * failed, so a failure elsewhere in the same value (an undeclared arg) keeps its own message.
+     */
+    private static List<String> blamedEnvReads(final String blamedExpression, final Set<String> missing) {
+        if(blamedExpression == null) {
+            // nothing to tell them apart by
+            return List.copyOf(missing);
+        }
+        final List<String> blamed = new ArrayList<>();
+        for(final String name : missing) {
+            // the name as a whole: MPIPELINE_ENV_A is not read by env.MPIPELINE_ENV_AB
+            if(Pattern.compile("(?<![A-Za-z0-9_])" + Pattern.quote(name) + "(?![A-Za-z0-9_])").matcher(blamedExpression).find()) {
+                blamed.add(name);
+            }
+        }
+        return blamed;
+    }
+
+    /**
+     * The config text for another process to run (see {@link #getLaunchContent}): the args this process can
+     * settle are substituted and written back as in the content, while the env-derived ones keep their
+     * declaration and placeholders. A fixed arg an env-derived declaration refers to is substituted into it, so
+     * a value computed once here (a date, a uuid) is the same in every process that resolves the rest.
+     */
+    static String launchContent(final JsonObject declared, final Map<String, String> resolved, final Set<String> envArgNames) {
+        final Map<String, String> fixed = new LinkedHashMap<>(resolved);
+        fixed.keySet().removeAll(envArgNames);
+        final JsonObject launchJson = substituteArgs(declared.deepCopy(), fixed);
+        writeResolvedArgs(launchJson, fixed);
+        return launchJson.toString();
     }
 
     /**

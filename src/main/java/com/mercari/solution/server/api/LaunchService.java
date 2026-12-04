@@ -199,6 +199,9 @@ public class LaunchService {
             if(config.getArgs() != null && !config.getArgs().isEmpty()) {
                 final JsonObject resolvedArgs = new JsonObject();
                 new java.util.TreeMap<>(config.getArgs()).forEach(resolvedArgs::addProperty);
+                // an arg read from the environment is resolved by the process that runs the job (each task its own):
+                // what this server resolved it to says nothing about the job, its declaration does
+                new java.util.TreeMap<>(config.getEnvArgs()).forEach(resolvedArgs::addProperty);
                 job.add("args", resolvedArgs);
             }
             log(userEmail, launcher.key(), true, configContent, null);

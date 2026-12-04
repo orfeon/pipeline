@@ -7,7 +7,7 @@ This is a lightweight way to run small to medium batch pipelines on a schedule o
 without launching a Dataflow job.
 (The same image also runs as a [Cloud Run Worker Pool](cloud-run-worker-pools.md) for
 streaming/queue workloads, as an HTTP-triggered
-[Cloud Run Service](cloud-run-service.md), and on [Kubernetes](kubernetes.md).)
+[Cloud Run Service](cloud-run-service.md), on [Cloud Batch](cloud-batch.md) and on [Kubernetes](kubernetes.md).)
 
 The image's entrypoint already launches `com.mercari.solution.MPipeline` with
 `--runner=DirectRunner`, so the job only needs to supply the pipeline arguments
@@ -115,6 +115,50 @@ gcloud run jobs execute {job_name} \
 
 For scheduled runs, trigger the job from
 [Cloud Scheduler](https://cloud.google.com/run/docs/execute/jobs-on-schedule).
+
+## Run parallel tasks
+
+An execution with several tasks (`--tasks`, bounded by `--parallelism`) starts the same container with the
+same arguments once per task: without anything else, every task runs the whole pipeline and does the same work.
+What differs per task is its environment — Cloud Run sets `CLOUD_RUN_TASK_INDEX` (0-based) and
+`CLOUD_RUN_TASK_COUNT` — and a config can read it in an args value as `${env.<NAME>}`:
+
+```yaml
+system:
+  args:
+    taskIndex: "${env.CLOUD_RUN_TASK_INDEX!'0'}"
+    taskCount: "${env.CLOUD_RUN_TASK_COUNT!'1'}"
+sources:
+  - name: input
+    module: bigquery
+    parameters:
+      query: |-
+        SELECT * FROM `myproject.mydataset.events`
+        WHERE MOD(ABS(FARM_FINGERPRINT(id)), ${args.taskCount}) = ${args.taskIndex}
+sinks:
+  - name: output
+    module: storage
+    inputs: [input]
+    parameters:
+      output: gs://example-bucket/events/part-${args.taskIndex}
+      format: avro
+```
+
+```sh
+gcloud run jobs execute {job_name} \
+  --project={project} \
+  --region={region} \
+  --tasks=8 \
+  --args="--config=gs://{bucket}/config.yaml" \
+  --wait
+```
+
+Each task must select its own part of the input and write to its own destination, as above; the readable
+variables and the rules are in [Environment variables in args](../system.md#environment-variables-in-args).
+On [Cloud Batch](cloud-batch.md) the variables are `BATCH_TASK_INDEX` / `BATCH_TASK_COUNT`.
+When every task of an execution would do the same work — several tasks, and a config that reads nothing from
+the environment — the pipeline logs a warning at startup.
+Your own per-job values go in variables named `MPIPELINE_ENV_*` (`--update-env-vars=MPIPELINE_ENV_STAGE=prod`).
 
 ## Launch from the Pipeline Builder
 

@@ -42,6 +42,84 @@ gcloud dataflow flex-template run recovery-attribute \
 
 Note the scope of template evaluation: template expressions (FreeMarker) are evaluated inside **args values** (once, at config load — as in the `today` example above) and inside module parameters that are documented as runtime templates (e.g. the select transform's `text` function, the bigquery action's `perElement` parameters). Over the rest of the config text only exact `${args.<name>}` placeholders are substituted — any other `${...}` expression written directly in a module parameter (for example in a `filter` value) is **not** evaluated and stays a literal string. When a parameter needs a computed value such as the current date, define it as an args default and reference it with `${args.<name>}`.
 
+### Environment variables in args
+
+An args value can read an environment variable of the process that runs the pipeline, as `${env.<NAME>}`.
+Processes started with the same config and the same args then run differently: the typical case is a job split
+into parallel tasks (Cloud Batch, a Cloud Run job with several tasks, a Kubernetes indexed Job, an AWS Batch
+array job), where every task gets the same container arguments and only its environment tells it which part of
+the work is its own.
+
+```yaml:example
+system:
+  args:
+    taskIndex: "${env.BATCH_TASK_INDEX!'0'}"
+    taskCount: "${env.BATCH_TASK_COUNT!'1'}"
+    region: "${['tokyo','osaka','nagoya'][(env.BATCH_TASK_INDEX!'0')?number]}"
+sources:
+  - name: input
+    module: bigquery
+    parameters:
+      query: |-
+        SELECT * FROM `myproject.mydataset.events`
+        WHERE region = '${args.region}'
+          AND MOD(ABS(FARM_FINGERPRINT(id)), ${args.taskCount}) = ${args.taskIndex}
+sinks:
+  - name: output
+    module: storage
+    inputs: [input]
+    parameters:
+      output: gs://example-bucket/events/${args.region}/part-${args.taskIndex}
+      format: avro
+```
+
+- `env` exists only inside args values. Reference the arg (`${args.taskIndex}`) from module parameters and from
+  `system.context` — a `${env.…}` written anywhere else is not evaluated.
+- Only these variables are readable; any other name is an error, with or without a default:
+
+  | variables | set by |
+  |-----------|--------|
+  | `BATCH_TASK_INDEX`, `BATCH_TASK_COUNT`, `BATCH_TASK_RETRY_ATTEMPT` | Cloud Batch |
+  | `CLOUD_RUN_TASK_INDEX`, `CLOUD_RUN_TASK_COUNT`, `CLOUD_RUN_TASK_ATTEMPT`, `CLOUD_RUN_EXECUTION`, `CLOUD_RUN_JOB` | Cloud Run jobs |
+  | `JOB_COMPLETION_INDEX` | Kubernetes indexed Job |
+  | `AWS_BATCH_JOB_ARRAY_INDEX`, `AWS_BATCH_JOB_ARRAY_SIZE`, `AWS_BATCH_JOB_ATTEMPT`, `AWS_BATCH_JOB_ID` | AWS Batch |
+  | `BIGQUERY_PROC_PARAM.<parameter>` | BigQuery, for each input parameter of a [stored procedure for Apache Spark](https://cloud.google.com/bigquery/docs/spark-procedures) |
+  | any name starting with `MPIPELINE_ENV_` | you, on the container or the job |
+
+  To hand another variable to the config, set it under a `MPIPELINE_ENV_` name (e.g. `MPIPELINE_ENV_STAGE=prod` → `${env.MPIPELINE_ENV_STAGE!'dev'}`). Resolved args are logged and kept in the config text of the run, so do not pass secrets this way.
+- A parameter of a BigQuery stored procedure for Apache Spark is read as `${env.BIGQUERY_PROC_PARAM.<parameter>}`
+  (or `${env['BIGQUERY_PROC_PARAM.<parameter>']}`), so one procedure runs the same config for whatever it is
+  called with: `date: "${env.BIGQUERY_PROC_PARAM.target_date!'2026-01-01'}"` for
+  `CALL mydataset.my_pipeline('2026-12-04')`. BigQuery passes the value JSON encoded; it is decoded for you — a
+  string arrives without its quotes, a number or boolean as its text, and a `NULL` parameter reads as not set.
+  The value is supplied by whoever calls the procedure, so it must be a plain value: one holding any of
+  `$ # { } < ' " \` is refused — a struct and an array holding strings among them. An array of numbers or
+  booleans holds none of these and arrives as its JSON text (`[1,2]`). How to create such a procedure, with its
+  config fixed, is in [Run Pipeline as a BigQuery stored procedure for Apache Spark](deploy/bigquery-spark-procedure.md).
+- A variable that is not set makes the config fail to load, unless the expression gives a default with `!`
+  (`${env.BATCH_TASK_INDEX!'0'}`). Give one whenever the config is also loaded where the variable is not set:
+  a local run, a dry run, or the Pipeline Builder / MCP server validating it. Put the default in parentheses
+  before applying anything else to the value — `(env.BATCH_TASK_INDEX!'0')?number`, `(env.BATCH_TASK_INDEX!'0') == '0'`
+  — because `!` otherwise takes the rest of the expression as the default.
+- Values are strings; indexes start at 0 on every platform listed. Convert with `?number` for arithmetic.
+- An arg passed at startup wins over the declaration, as for any arg: `--args.taskIndex=3` reproduces one
+  task's run anywhere.
+- The variable is read once, by the process that loads the config (`MPipeline`), not by the workers of a
+  distributed runner. On Dataflow that process is the Flex Template launcher, which has no task variables.
+- When a config is launched from the Pipeline Builder or the MCP `launch-pipeline` tool, the server leaves the
+  env-derived args (and the args that refer to them) unresolved in the config it hands to the job: each task
+  resolves them itself. The launch response lists their declaration instead of a value.
+- Every task runs the whole pipeline, so the config is responsible for the tasks not doing the same work
+  twice: select a distinct part of the input per task, and write to a distinct destination per task (include
+  the index in the output path or table name), as in the example above. A retried task gets the same index.
+  A process that is one of several tasks (`BATCH_TASK_COUNT`, `CLOUD_RUN_TASK_COUNT` or
+  `AWS_BATCH_JOB_ARRAY_SIZE` above 1) and whose config reads nothing from the environment logs a warning at
+  startup. Job definitions: [Cloud Batch](deploy/cloud-batch.md), [Cloud Run Jobs](deploy/cloud-run-jobs.md#run-parallel-tasks).
+
+Since `system.context` is ordinary config text, an env-derived arg can also choose which modules run
+(see [context](#context)): `context: "${args.mode}"` with
+`mode: "${((env.CLOUD_RUN_TASK_INDEX!'0') == '0')?then('first', 'rest')}"`.
+
 ## context
 
 In context, module configurations for multiple contexts are defined within a single config file. By specifying the context at startup, pipeline processing can be easily switched.

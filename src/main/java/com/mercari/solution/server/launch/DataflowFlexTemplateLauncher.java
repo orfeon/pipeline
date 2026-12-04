@@ -58,7 +58,7 @@ public class DataflowFlexTemplateLauncher implements Launcher {
         }
 
         final Map<String, String> parameters = new HashMap<>();
-        parameters.put("config", request.config().getContent());
+        parameters.put("config", request.config().getLaunchContent());
         final Map<String, String> args = request.argsMap();
         for(final Map.Entry<String, String> entry : args.entrySet()) {
             parameters.put("args." + entry.getKey(), entry.getValue());

@@ -46,7 +46,7 @@ public class DataprocServerlessLauncher implements Launcher {
                         + " parameters or set " + LaunchDefaults.envName(runner, KEY_JARS)));
         final String version = defaults.resolve(runner, KEY_VERSION, request.param("version")).orElse(DEFAULT_VERSION);
 
-        final String str = new Gson().toJson(request.config().getContent());
+        final String str = new Gson().toJson(request.config().getLaunchContent());
         final Map<String, String> args = new HashMap<>();
         args.put("--runner", "SparkRunner");
         args.put("--config", str.substring(1, str.length() - 1));
