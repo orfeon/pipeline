@@ -68,7 +68,7 @@ schema:
 | symbols   | selective | Array<String\> | Enum symbols (for `enum` type).                                       |
 | defaultValue | optional | Primitive | Value substituted when the field is missing or null. For `repeated` mode it replaces null elements inside the array. |
 | shape     | selective | Array<Integer\> | Dimensions (for `matrix` type). Required; positive integers.         |
-| valueType | selective | Enum   | Element type (for `matrix` type): a numeric type. Default: `float64`.         |
+| valueType | selective | Enum   | Value type (for `map` type, required; the keys are strings): with `element`, give its `fields`. `mode` is the mode of the field, not of the values: `{ name: points, type: map, valueType: float64, mode: repeated }` is an array of maps. Element type (for `matrix` type): a numeric type. Default: `float64`. |
 | description | optional | String | Human-readable description of the field. Shown in the dry-run output schema (`spec.modules[].schema`) and written to destinations that support it (see below). |
 | options   | optional | Map<String,String\> | Free-form key/value metadata attached to the field. Shown in the dry-run output schema. |
 

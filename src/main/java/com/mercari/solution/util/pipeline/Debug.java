@@ -86,7 +86,7 @@ public class Debug {
             write = errorHandler.apply(write);
 
             PCollection<GenericRecord> records = input
-                    .apply("Format", ParDo.of(new FormatDoFn(inputSchema)))
+                    .apply("Format", ParDo.of(new FormatDoFn(name, inputSchema)))
                     .setCoder(AvroCoder.of(outputAvroSchema));
 
             if(OptionUtil.isUnbounded(input)) {
@@ -108,11 +108,13 @@ public class Debug {
 
         private static class FormatDoFn extends DoFn<MElement, GenericRecord> {
 
+            private final String name;
             private final Schema schema;
 
             private transient org.apache.avro.Schema avroSchema;
 
-            FormatDoFn(final Schema schema) {
+            FormatDoFn(final String name, final Schema schema) {
+                this.name = name;
                 this.schema = schema;
             }
 
@@ -141,7 +143,10 @@ public class Debug {
                             .build();
                     c.output(output);
                 } catch (Throwable e) {
-                    LOG.error("debug error: {}", e.getMessage());
+                    // Not swallowed: a record left out would make the debug output (and the count of
+                    // its records) silently differ from what the step received.
+                    throw new IllegalStateException("debug sink: " + name
+                            + " failed to convert a record to the output format, cause: " + e, e);
                 }
             }
 
@@ -158,11 +163,16 @@ public class Debug {
     }
 
     public static JsonArray readDebugOutputs(final TempDirectory tempDirectory) {
+        return readDebugOutputs(tempDirectory == null ? null : tempDirectory.getPath());
+    }
+
+    /** The outputs the debug sinks wrote under {@code workDir}: {@code [{name, records: [{timestamp, data}], schema}]}. */
+    public static JsonArray readDebugOutputs(final Path workDir) {
         final JsonArray outputsArray = new JsonArray();
-        if(tempDirectory == null || tempDirectory.getPath() == null) {
+        if(workDir == null) {
             return outputsArray;
         }
-        final Path outputDirPath = Path.of(addDirPath(tempDirectory.getPath().toAbsolutePath().toString(),  "outputs/"));
+        final Path outputDirPath = Path.of(addDirPath(workDir.toAbsolutePath().toString(),  "outputs/"));
         if(!outputDirPath.toFile().exists()) {
             LOG.info("no debug records");
             return outputsArray;
@@ -172,7 +182,7 @@ public class Debug {
                     .map(Debug::readWorkOutputs)
                     .forEach(outputsArray::add);
         } catch (IOException e) {
-            LOG.error("Failed to workDir: {}", tempDirectory, e);
+            LOG.error("Failed to workDir: {}", workDir, e);
         }
         return outputsArray;
     }

@@ -2,18 +2,25 @@ package com.mercari.solution.util.pipeline;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.mercari.solution.module.MElement;
+import com.mercari.solution.module.MErrorHandler;
 import com.mercari.solution.module.Schema;
+import com.mercari.solution.util.coder.ElementCoder;
 import org.apache.avro.LogicalTypes;
 import org.apache.avro.file.DataFileWriter;
 import org.apache.avro.generic.GenericDatumWriter;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.generic.GenericRecordBuilder;
+import org.apache.beam.sdk.testing.TestPipeline;
+import org.apache.beam.sdk.transforms.Create;
+import org.joda.time.Instant;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 public class DebugTest {
 
@@ -47,7 +54,7 @@ public class DebugTest {
             final JsonArray outputs = Debug.readDebugOutputs(tempDirectory);
             Assertions.assertEquals(0, outputs.size());
         }
-        Assertions.assertEquals(0, Debug.readDebugOutputs(null).size());
+        Assertions.assertEquals(0, Debug.readDebugOutputs((Debug.TempDirectory) null).size());
     }
 
     @Test
@@ -122,6 +129,28 @@ public class DebugTest {
             Assertions.assertEquals("b", first.getAsJsonObject("data").get("stringField").getAsString());
             Assertions.assertEquals("a", second.getAsJsonObject("data").get("stringField").getAsString());
         }
+    }
+
+    @Test
+    public void testRecordThatCannotBeConvertedFails() {
+        // A record the output format cannot hold fails the run with the reason; it is not left out silently.
+        final String workDir = "target/debug-convert-failure-test";
+        final Schema schema = Schema.of(List.of(
+                Schema.Field.of("stringField", Schema.FieldType.STRING),
+                Schema.Field.of("doubleField", Schema.FieldType.FLOAT64)));
+        final MElement element = MElement.of(Map.of("stringField", "a", "doubleField", "not a number"), Instant.parse("2026-10-03T00:00:00Z"));
+
+        final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        pipeline
+                .apply("Create", Create.of(element).withCoder(ElementCoder.of(schema)))
+                .apply("Debug", Debug.create(schema, workDir, "mymodule", MErrorHandler.empty()));
+        final Throwable e = Assertions.assertThrows(Throwable.class, () -> pipeline.run().waitUntilFinish());
+        final StringBuilder messages = new StringBuilder();
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            messages.append(t.getMessage()).append('\n');
+        }
+        Assertions.assertTrue(messages.toString().contains("debug sink: mymodule failed to convert a record"),
+                messages.toString());
     }
 
 }

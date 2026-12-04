@@ -1075,7 +1075,9 @@ public class Schema implements Serializable {
                             throw new IllegalArgumentException("field: " + name + " requires 'valueType' parameter for map type");
                         } else {
                             final Type valueType = Type.of(jsonObject.get("valueType").getAsString());
-                            final FieldType valueFieldType = parse(name, valueType, mode, jsonObject);
+                            // The mode is the field's, not the value's: with mode=repeated the field is
+                            // an array of maps, not (also) a map of arrays.
+                            final FieldType valueFieldType = parse(name, valueType, Mode.nullable, jsonObject);
                             fieldType = FieldType.map(valueFieldType);
                         }
                     }

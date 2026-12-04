@@ -1,6 +1,8 @@
 package com.mercari.solution.util.schema.converter;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.mercari.solution.util.schema.AvroSchemaUtil;
 import org.apache.avro.LogicalTypes;
@@ -14,7 +16,9 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 
 public class AvroToJsonConverter {
@@ -108,8 +112,21 @@ public class AvroToJsonConverter {
             }
             case RECORD -> obj.add(fieldName, isNullField ? null : convertObject((GenericRecord) value));
             case ARRAY -> obj.add(fieldName, isNullField ? null : convertArray(fieldSchema.getElementType(), (List<?>) value));
+            case MAP -> obj.add(fieldName, isNullField ? null : convertMap(fieldSchema.getValueType(), (Map<?, ?>) value));
             case NULL -> obj.add(fieldName, null);
         }
+    }
+
+    private static JsonObject convertMap(final Schema valueSchema, final Map<?, ?> mapValue) {
+        final JsonObject map = new JsonObject();
+        for(final Map.Entry<?, ?> entry : mapValue.entrySet()) {
+            // a value is formatted as an array element of its type is
+            final JsonElement value = entry.getValue() == null
+                    ? JsonNull.INSTANCE
+                    : convertArray(valueSchema, Collections.singletonList(entry.getValue())).get(0);
+            map.add(entry.getKey().toString(), value);
+        }
+        return map;
     }
 
     private static JsonArray convertArray(final Schema schema, final List<?> arrayValue) {
@@ -242,6 +259,10 @@ public class AvroToJsonConverter {
                 arrayValue.stream()
                         .map(v -> (List<?>) v)
                         .map(v -> convertArray(elementSchema.getElementType(), v))
+                        .forEach(array::add);
+            case MAP ->
+                arrayValue.stream()
+                        .map(v -> v == null ? JsonNull.INSTANCE : convertMap(elementSchema.getValueType(), (Map<?, ?>) v))
                         .forEach(array::add);
         }
         return array;

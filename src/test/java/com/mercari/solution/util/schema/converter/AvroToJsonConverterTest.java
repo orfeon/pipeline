@@ -109,4 +109,46 @@ public class AvroToJsonConverterTest {
         Assertions.assertTrue(jsonObject.get("decimalField").isJsonNull());
     }
 
+    @Test
+    public void testMap() {
+        // A map, a map of records and an array of maps are JSON objects (they were left out).
+        final Schema child = SchemaBuilder.record("child").fields()
+                .requiredString("name")
+                .endRecord();
+        final Schema schema = SchemaBuilder.record("root").fields()
+                .name("doubles").type().map().values().doubleType().noDefault()
+                .name("optional").type().nullable().map().values().nullable().longType().noDefault()
+                .name("children").type().map().values(child).noDefault()
+                .name("maps").type().array().items().map().values().stringType().noDefault()
+                .name("dates").type().map().values(
+                        org.apache.avro.LogicalTypes.date().addToSchema(Schema.create(Schema.Type.INT))).noDefault()
+                .endRecord();
+        final GenericRecord childRecord = new GenericData.Record(child);
+        childRecord.put("name", "c");
+        final java.util.Map<String, Object> optional = new java.util.HashMap<>();
+        optional.put("x", 1L);
+        optional.put("y", null);
+        final GenericRecord record = new GenericData.Record(schema);
+        record.put("doubles", java.util.Map.of("1-2", 2.4d));
+        record.put("optional", optional);
+        record.put("children", java.util.Map.of("k", childRecord));
+        record.put("maps", List.of(java.util.Map.of("a", "b"), java.util.Map.of()));
+        record.put("dates", java.util.Map.of("d", (int) LocalDate.of(2026, 10, 3).toEpochDay()));
+
+        final JsonObject json = new Gson().fromJson(AvroToJsonConverter.convert(record), JsonObject.class);
+        Assertions.assertEquals(2.4d, json.getAsJsonObject("doubles").get("1-2").getAsDouble(), DELTA);
+        Assertions.assertEquals(1L, json.getAsJsonObject("optional").get("x").getAsLong());
+        Assertions.assertTrue(json.getAsJsonObject("optional").get("y").isJsonNull());
+        Assertions.assertEquals("c", json.getAsJsonObject("children").getAsJsonObject("k").get("name").getAsString());
+        Assertions.assertEquals(2, json.getAsJsonArray("maps").size());
+        Assertions.assertEquals("b", json.getAsJsonArray("maps").get(0).getAsJsonObject().get("a").getAsString());
+        Assertions.assertEquals(0, json.getAsJsonArray("maps").get(1).getAsJsonObject().size());
+        // a value is formatted by its logical type, as a field of that type is
+        Assertions.assertEquals("2026-10-03", json.getAsJsonObject("dates").get("d").getAsString());
+
+        record.put("optional", null);
+        final JsonObject nulled = AvroToJsonConverter.convertObject(record);
+        Assertions.assertTrue(nulled.get("optional").isJsonNull());
+    }
+
 }
