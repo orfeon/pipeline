@@ -91,7 +91,7 @@ public class CloudRunWorkerPoolLauncher implements Launcher {
         final String stagingLocation = defaults.resolve(runner, LaunchDefaults.KEY_STAGING_LOCATION,
                 request.param("stagingLocation")).orElse(null);
         final Map<String, String> templateArgs = request.argsMap();
-        final String configValue = stager.stage(stagingLocation, launchId, request.config().getContent(),
+        final String configValue = stager.stage(stagingLocation, launchId, request.config().getLaunchContent(),
                 ConfigStager.argsBytes(templateArgs));
         final List<String> args = ConfigStager.containerArgs(configValue, templateArgs);
 

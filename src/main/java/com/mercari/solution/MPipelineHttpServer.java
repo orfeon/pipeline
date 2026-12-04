@@ -284,34 +284,13 @@ public class MPipelineHttpServer {
     }
 
     /**
-     * The characters a request arg's name or value must not hold. Request args are data: they override the config's
-     * args and are pasted as text into the config (and into its templated args) before FreeMarker evaluates it, with
-     * the {@code utils} functions (access tokens, secrets, outbound HTTP). Refusing only complete template syntax is
-     * not enough, as pasted values combine with the text around them:
-     * <ul>
-     *   <li>{@code $ # { }}: two adjacent placeholders ({@code ${args.a}${args.b}} given {@code $} and {@code {...}})
-     *   would form an interpolation;</li>
-     *   <li>{@code <}: a directive ({@code <#...>});</li>
-     *   <li>{@code ' " \}: a placeholder inside a string literal of a template expression
-     *   ({@code ${f('${args.a}')}}) would let the value close the literal and write an expression of its own.</li>
-     * </ul>
+     * The characters a request arg's name or value must not hold: request args are data a caller supplies
+     * (see {@link Config#NON_PLAIN_ARG_CHARACTERS} for why each is refused).
      */
-    static final String NON_PLAIN_ARG_CHARACTERS = "$#{}<'\"\\";
+    static final String NON_PLAIN_ARG_CHARACTERS = Config.NON_PLAIN_ARG_CHARACTERS;
 
     static boolean isPlainArg(final String name, final String value) {
-        return isPlainArgText(name) && isPlainArgText(value);
-    }
-
-    private static boolean isPlainArgText(final String text) {
-        if(text == null) {
-            return true;
-        }
-        for(int i = 0; i < text.length(); i++) {
-            if(NON_PLAIN_ARG_CHARACTERS.indexOf(text.charAt(i)) >= 0) {
-                return false;
-            }
-        }
-        return true;
+        return Config.isPlainArgText(name) && Config.isPlainArgText(value);
     }
 
     /** The name of the first request arg that is not a plain value ({@link #NON_PLAIN_ARG_CHARACTERS}), or null. */

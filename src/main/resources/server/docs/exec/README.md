@@ -207,3 +207,4 @@ spark-submit \
 
 * Note:
   * If the pipeline uses Google Cloud modules (BigQuery, Spanner, GCS, ...), the cluster workers need Google Cloud credentials (e.g. set `GOOGLE_APPLICATION_CREDENTIALS` on the workers).
+  * To start the pipeline from BigQuery SQL (`CALL`), see [Run Pipeline as a BigQuery stored procedure for Apache Spark](../deploy/bigquery-spark-procedure.md).

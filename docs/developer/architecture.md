@@ -63,6 +63,12 @@ Format is YAML or JSON (`Config.Format`, auto-detected when `unknown`).
 
 **Templating.** Config text is processed with FreeMarker (`TemplateUtil`). `${args.varName}` placeholders are
 resolved from `system.args` merged with runtime `--arg` values; arg values can themselves be templates.
+An arg template can read `${env.NAME}` — the only place the process environment enters a config, and only
+through the `ArgsEnv` allow-list (platform task variables, BigQuery Spark procedure parameters, `MPIPELINE_ENV_*`) — so that processes sharing a
+config and args (the tasks of a Cloud Batch / Cloud Run job) resolve it differently. `Config.resolveArgs` records
+which args are env-derived (the template read `env`, or refers to an arg that did). `Config.getContent()` is
+what the loading process resolved; `Config.getLaunchContent()` keeps the env-derived args and their
+placeholders unresolved, and is what a launcher hands to the process that will run the config.
 
 **Imports.** `system.imports` (`base` + `files`) compose a config from multiple files.
 

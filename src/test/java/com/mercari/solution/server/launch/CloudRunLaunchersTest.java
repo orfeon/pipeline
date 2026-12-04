@@ -216,6 +216,45 @@ public class CloudRunLaunchersTest {
     }
 
     @Test
+    public void testCloudRunJobTasksGetTheEnvArgsUnresolved() throws Exception {
+        // tasks of one execution share the config and args: what tells them apart is their environment, so an
+        // arg read from it must reach them as declared, not as the value this (launching) process resolved
+        final String config = """
+                system:
+                  args:
+                    taskIndex: "${env.CLOUD_RUN_TASK_INDEX!'0'}"
+                sources:
+                  - name: in
+                    module: create
+                    parameters:
+                      elements: ["${args.date}/${args.taskIndex}"]
+                """;
+        final List<String[]> staged = new ArrayList<>();
+        final CloudRunJobLauncher launcher = new CloudRunJobLauncher(client(),
+                new ConfigStager((path, content) -> staged.add(new String[]{path, content})));
+        final JsonObject parameters = new JsonObject();
+        parameters.addProperty("taskCount", 3);
+        final JsonObject args = new JsonObject();
+        args.addProperty("date", "2026-08-28");
+        final Config loaded = Config.load(config, null, Config.Format.yaml, Map.of("date", "2026-08-28"));
+
+        launcher.launch(new LaunchRequest(loaded, parameters, args, "alice@example.com", LaunchDefaults.of(Map.of(
+                "MERCARI_PIPELINE_LAUNCH_PROJECT", "p",
+                "MERCARI_PIPELINE_LAUNCH_REGION", "asia-northeast1",
+                "MERCARI_PIPELINE_LAUNCH_DIRECT_JOB", "mp-job",
+                "MERCARI_PIPELINE_LAUNCH_STAGING_LOCATION", "gs://bucket/staging"))));
+
+        Assertions.assertEquals(3, received().get(0).body().getAsJsonObject("overrides").get("taskCount").getAsInt());
+        Assertions.assertEquals(1, staged.size());
+        final String content = staged.get(0)[1];
+        Assertions.assertTrue(content.contains("\"taskIndex\":\"${env.CLOUD_RUN_TASK_INDEX!'0'}\""), content);
+        Assertions.assertTrue(content.contains("\"2026-08-28/${args.taskIndex}\""), content);
+        // each task resolves it from its own environment
+        final Config task = Config.parse(content, null, Config.Format.json, Map.of("date", "2026-08-28"), Map.of("CLOUD_RUN_TASK_INDEX", "2"));
+        Assertions.assertEquals("2026-08-28/2", task.getSources().get(0).getParameters().getAsJsonArray("elements").get(0).getAsString());
+    }
+
+    @Test
     public void testPrismCloudRunJobUsesItsOwnJobAndDefaults() throws Exception {
         final CloudRunJobLauncher launcher = new CloudRunJobLauncher("prism", client(), new ConfigStager());
         Assertions.assertEquals("prism/cloudRunJob", launcher.key());

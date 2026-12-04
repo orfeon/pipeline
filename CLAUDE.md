@@ -51,10 +51,20 @@ their outputs registered; the loop repeats until every module is built (or it de
 Order in the config file does not matter. If assembly throws, `system.failure.alterConfig` can supply a
 fallback config.
 
+`MPipelineProcedure` is the argument-less entry point for a BigQuery stored procedure for Apache Spark:
+`SparkRunner`, and a config fixed at `CREATE PROCEDURE` time (`MPIPELINE_CONFIG` env via the procedure's
+`properties`, else `mpipeline-config.yaml` on the classpath from a jar in `jar_uris`) — never chosen by the
+caller, who only supplies `BIGQUERY_PROC_PARAM.*` values (`docs → deploy/bigquery-spark-procedure.md`).
+
 ### Configuration System (`config/`)
 - `Config.java` loads config from local text, `gs://…` (GCS), Google Parameter Manager resource, `ar://…`,
   or `data:` base64 (see `Config.load`).
 - FreeMarker templating: `${args.varName}` placeholders are substituted from `system.args` and runtime args.
+- `${env.NAME}` is readable inside args values only, through the `ArgsEnv` allow-list (platform task variables
+  such as `BATCH_TASK_INDEX` / `CLOUD_RUN_TASK_INDEX`, BigQuery Spark procedure parameters
+  `BIGQUERY_PROC_PARAM.<name>` — caller-supplied, so plain values only — and `MPIPELINE_ENV_*`): tasks sharing a config and args
+  resolve it from their own environment. `Config.getLaunchContent()` keeps such args unresolved for the process
+  that runs the config — launchers hand over that, not `getContent()`.
 - `system.imports` can compose config from other files.
 - `ModuleConfig` (base of `SourceConfig`/`TransformConfig`/`SinkConfig`/`ActionConfig`) common fields: `name`, `module`,
   `parameters`, `inputs`, `tags`, `waits`, `sideInputs`, `logs`, `ignore`, `failFast`, `outputFailure`,

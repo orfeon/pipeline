@@ -134,6 +134,7 @@ mvn clean package -DskipTests -Pspark
 ```
 
 See [How to Execute Pipeline](../exec/README.md#run-on-apache-flink--apache-spark) for how to submit the jar to a cluster.
+The Spark jar also runs as a [BigQuery stored procedure for Apache Spark](bigquery-spark-procedure.md), started from SQL with `CALL`.
 
 ## Deploy Pipeline API Server (for pipeline API server)
 
