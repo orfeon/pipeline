@@ -82,7 +82,7 @@ Each input record is:
 
 ### DirectRunner (local mode)
 
-When running locally with DirectRunner, the module writes output to Avro files instead of logging. The files are written to `{workDir}/outputs/{sinkName}/` and can be read back by the Pipeline Server for display. A schema file (`schema.avro`) is also written alongside the data.
+When running locally with DirectRunner, the module writes output to Avro files instead of logging. The files are written to `{workDir}/outputs/{sinkName}/` and can be read back by the Pipeline Server for display. A schema file (`schema.avro`) is also written alongside the data. A record that cannot be converted to the output format is not left out silently: with `failFast` (the default of a batch run) it fails the run with the sink's name and the cause, otherwise it goes to the `failureSinks` (to the log when there are none) and the run goes on.
 
 ## Examples
 

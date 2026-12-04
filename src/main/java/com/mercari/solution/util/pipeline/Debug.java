@@ -23,8 +23,12 @@ import org.apache.beam.sdk.io.WriteFilesResult;
 import org.apache.beam.sdk.transforms.DoFn;
 import org.apache.beam.sdk.transforms.PTransform;
 import org.apache.beam.sdk.transforms.ParDo;
+import org.apache.beam.sdk.transforms.errorhandling.BadRecord;
 import org.apache.beam.sdk.transforms.windowing.*;
 import org.apache.beam.sdk.values.PCollection;
+import org.apache.beam.sdk.values.PCollectionTuple;
+import org.apache.beam.sdk.values.TupleTag;
+import org.apache.beam.sdk.values.TupleTagList;
 import org.joda.time.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,9 +49,10 @@ public class Debug {
             final Schema inputSchema,
             final String workDirPath,
             final String name,
+            final boolean failFast,
             final MErrorHandler errorHandler) {
 
-        return new DebugTransform(name, workDirPath, inputSchema, errorHandler);
+        return new DebugTransform(name, workDirPath, inputSchema, failFast, errorHandler);
     }
 
     public static class DebugTransform extends PTransform<PCollection<MElement>, WriteFilesResult<Void>> {
@@ -55,17 +60,20 @@ public class Debug {
         private final String name;
         private final String workDirPath;
         private final Schema inputSchema;
+        private final boolean failFast;
         final MErrorHandler errorHandler;
 
         private DebugTransform(
                 final String name,
                 final String workDirPath,
                 final Schema inputSchema,
+                final boolean failFast,
                 final MErrorHandler errorHandler) {
 
             this.name = name;
             this.workDirPath = workDirPath;
             this.inputSchema = inputSchema;
+            this.failFast = failFast;
             this.errorHandler = errorHandler;
         }
 
@@ -85,8 +93,15 @@ public class Debug {
                     .withTempDirectory(tempSinkDirPath);
             write = errorHandler.apply(write);
 
-            PCollection<GenericRecord> records = input
-                    .apply("Format", ParDo.of(new FormatDoFn(name, inputSchema)))
+            final TupleTag<GenericRecord> outputTag = new TupleTag<>(){};
+            final TupleTag<BadRecord> failureTag = new TupleTag<>(){};
+            final PCollectionTuple formatted = input
+                    .apply("Format", ParDo
+                            .of(new FormatDoFn(name, inputSchema, failFast, failureTag))
+                            .withOutputTags(outputTag, TupleTagList.of(failureTag)));
+            errorHandler.addError(formatted.get(failureTag));
+
+            PCollection<GenericRecord> records = formatted.get(outputTag)
                     .setCoder(AvroCoder.of(outputAvroSchema));
 
             if(OptionUtil.isUnbounded(input)) {
@@ -110,12 +125,21 @@ public class Debug {
 
             private final String name;
             private final Schema schema;
+            private final boolean failFast;
+            private final TupleTag<BadRecord> failureTag;
 
             private transient org.apache.avro.Schema avroSchema;
 
-            FormatDoFn(final String name, final Schema schema) {
+            FormatDoFn(
+                    final String name,
+                    final Schema schema,
+                    final boolean failFast,
+                    final TupleTag<BadRecord> failureTag) {
+
                 this.name = name;
                 this.schema = schema;
+                this.failFast = failFast;
+                this.failureTag = failureTag;
             }
 
             @Setup
@@ -131,23 +155,31 @@ public class Debug {
                     return;
                 }
 
+                // Only the conversion is guarded: a failure of the output (or of a step fused
+                // after it) is not this record's.
+                final GenericRecord output;
                 try {
                     long epochMillis = c.timestamp().getMillis();
                     if ((Long.MIN_VALUE / 1000) == epochMillis) {
                         epochMillis = 0;
                     }
                     final GenericRecord record = ElementToAvroConverter.convert(schema, input);
-                    final GenericRecord output = new GenericRecordBuilder(avroSchema)
+                    output = new GenericRecordBuilder(avroSchema)
                             .set("timestamp", epochMillis * 1000L)
                             .set("data", record)
                             .build();
-                    c.output(output);
-                } catch (Throwable e) {
+                } catch (final Exception e) {
                     // Not swallowed: a record left out would make the debug output (and the count of
-                    // its records) silently differ from what the step received.
-                    throw new IllegalStateException("debug sink: " + name
-                            + " failed to convert a record to the output format, cause: " + e, e);
+                    // its records) silently differ from what the step received. As in the other
+                    // modules, failFast fails the run; otherwise the record goes to the failure sinks.
+                    final String message = "debug sink: " + name
+                            + " failed to convert a record to the output format";
+                    final BadRecord badRecord = com.mercari.solution.module.Module.processError(
+                            message, input, new IllegalStateException(message + ", cause: " + e, e), failFast);
+                    c.output(failureTag, badRecord);
+                    return;
                 }
+                c.output(output);
             }
 
         }

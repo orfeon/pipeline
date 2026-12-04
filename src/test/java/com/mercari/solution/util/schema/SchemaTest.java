@@ -74,15 +74,33 @@ public class SchemaTest {
         Assertions.assertEquals(Schema.Type.array, points.getType());
         Assertions.assertEquals(Schema.Type.map, points.getArrayValueType().getType());
         Assertions.assertEquals(Schema.Type.float64, points.getArrayValueType().getMapValueType().getType());
+        Assertions.assertTrue(points.getArrayValueType().getMapValueType().getNullable());
 
         final Schema.FieldType attrs = schema.getField("attrs").getFieldType();
         Assertions.assertEquals(Schema.Type.map, attrs.getType());
         Assertions.assertEquals(Schema.Type.float64, attrs.getMapValueType().getType());
+        Assertions.assertTrue(attrs.getMapValueType().getNullable());
 
         final Schema.FieldType must = schema.getField("must").getFieldType();
         Assertions.assertEquals(Schema.Type.map, must.getType());
         Assertions.assertFalse(must.getNullable());
         Assertions.assertEquals(Schema.Type.string, must.getMapValueType().getType());
+        // required reaches the values, as before: non-null values, so the Avro schema of an
+        // existing config is unchanged (map<string>, not map<[string, null]>) ...
+        Assertions.assertFalse(must.getMapValueType().getNullable());
+        // ... and so does the field's defaultValue
+        Assertions.assertEquals("x", Schema.parse("""
+                { "fields": [ { "name": "m", "type": "map", "valueType": "string", "mode": "required", "defaultValue": "x" } ] }
+                """).getField("m").getFieldType().getMapValueType().getDefaultValue());
+        final org.apache.avro.Schema mustAvro = schema.getAvroSchema().getField("must").schema();
+        Assertions.assertEquals(org.apache.avro.Schema.Type.MAP, mustAvro.getType());
+        Assertions.assertEquals(org.apache.avro.Schema.Type.STRING, mustAvro.getValueType().getType());
+        final org.apache.avro.Schema attrsAvro = org.apache.avro.Schema.Type.UNION.equals(
+                schema.getAvroSchema().getField("attrs").schema().getType())
+                ? schema.getAvroSchema().getField("attrs").schema().getTypes().stream()
+                        .filter(s -> org.apache.avro.Schema.Type.MAP.equals(s.getType())).findFirst().orElseThrow()
+                : schema.getAvroSchema().getField("attrs").schema();
+        Assertions.assertEquals(org.apache.avro.Schema.Type.UNION, attrsAvro.getValueType().getType());
 
         // the fields of an element value keep their own mode
         final Schema.FieldType item = schema.getField("items").getFieldType().getArrayValueType().getMapValueType();

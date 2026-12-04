@@ -143,7 +143,7 @@ public class DebugTest {
         final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
         pipeline
                 .apply("Create", Create.of(element).withCoder(ElementCoder.of(schema)))
-                .apply("Debug", Debug.create(schema, workDir, "mymodule", MErrorHandler.empty()));
+                .apply("Debug", Debug.create(schema, workDir, "mymodule", true, MErrorHandler.empty()));
         final Throwable e = Assertions.assertThrows(Throwable.class, () -> pipeline.run().waitUntilFinish());
         final StringBuilder messages = new StringBuilder();
         for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
@@ -151,6 +151,43 @@ public class DebugTest {
         }
         Assertions.assertTrue(messages.toString().contains("debug sink: mymodule failed to convert a record"),
                 messages.toString());
+    }
+
+    @Test
+    public void testRecordThatCannotBeConvertedGoesToFailuresWithoutFailFast() throws Exception {
+        // Without failFast (the default of a streaming run) the record is put on the failure
+        // output, which the error handler takes to the failure sinks, and the run goes on with
+        // the other records. (No handler is registered here: with one, FileIO fails to move its
+        // temporary files into place on Windows, whatever the records.)
+        final String workDir = "target/debug-convert-failure-route-test";
+        final Path workDirPath = Path.of(workDir);
+        if (Files.exists(workDirPath)) {
+            try (java.util.stream.Stream<Path> paths = Files.walk(workDirPath)) {
+                for (final Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    Files.delete(path);
+                }
+            }
+        }
+        final Schema schema = Schema.of(List.of(
+                Schema.Field.of("stringField", Schema.FieldType.STRING),
+                Schema.Field.of("doubleField", Schema.FieldType.FLOAT64)));
+        final Instant timestamp = Instant.parse("2026-10-03T00:00:00Z");
+        final MElement bad = MElement.of(Map.of("stringField", "a", "doubleField", "not a number"), timestamp);
+        final MElement good = MElement.of(Map.of("stringField", "b", "doubleField", 1.5d), timestamp);
+
+        final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        try (MErrorHandler errorHandler = MErrorHandler.empty()) {
+            pipeline
+                    .apply("Create", Create.of(bad, good).withCoder(ElementCoder.of(schema)))
+                    .apply("Debug", Debug.create(schema, workDir, "mymodule", false, errorHandler));
+        }
+        pipeline.run().waitUntilFinish();
+
+        final JsonArray records = Debug.readDebugOutputs(workDirPath)
+                .get(0).getAsJsonObject().getAsJsonArray("records");
+        Assertions.assertEquals(1, records.size());
+        Assertions.assertEquals("b",
+                records.get(0).getAsJsonObject().getAsJsonObject("data").get("stringField").getAsString());
     }
 
 }

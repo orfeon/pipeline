@@ -1,7 +1,6 @@
 package com.mercari.solution.util.schema.converter;
 
 import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.mercari.solution.util.schema.AvroSchemaUtil;
@@ -121,10 +120,11 @@ public class AvroToJsonConverter {
         final JsonObject map = new JsonObject();
         for(final Map.Entry<?, ?> entry : mapValue.entrySet()) {
             // a value is formatted as an array element of its type is
-            final JsonElement value = entry.getValue() == null
-                    ? JsonNull.INSTANCE
-                    : convertArray(valueSchema, Collections.singletonList(entry.getValue())).get(0);
-            map.add(entry.getKey().toString(), value);
+            final JsonArray value = entry.getValue() == null
+                    ? new JsonArray()
+                    : convertArray(valueSchema, Collections.singletonList(entry.getValue()));
+            // empty: a null value, or a value type an array holds nothing of (null)
+            map.add(entry.getKey().toString(), value.isEmpty() ? JsonNull.INSTANCE : value.get(0));
         }
         return map;
     }
