@@ -11,7 +11,8 @@ what to add so that the config is short and the operation is safe by constructio
 
 Out of scope:
 - Streaming pipelines. They keep their position in the runner's checkpoints or in the source
-  (a Pub/Sub subscription, a Kafka consumer group).
+  (a Pub/Sub subscription, a Kafka consumer group); §3.6 gives the reasons this design does not
+  stretch to them.
 - Exactly-once delivery to sinks. A range is processed again after a failed run, so sinks must
   tolerate a replay (§2.3). This design makes the *position* exactly-once, not the writes.
 - Orchestration across pipelines (one job's position gating another job).
@@ -87,7 +88,7 @@ actions:
   - name: commit
     module: bigquery
     operation: jobs.query
-    waits: [to_bigtable]            # every sink of the pipeline
+    waits: [to_bigtable]            # every sink that has to receive the data
     retry: { maxAttempts: 3 }
     parameters:
       query: |-
@@ -140,9 +141,10 @@ Each of these is easy to miss and none is checked for the author:
 3. **Writes that tolerate a replay.** The default `timestampType: server` adds a cell version per
    replay, and lets an older overlapping run overwrite newer values. A mutation that accumulates
    (`ADD_TO_CELL`) cannot be used with this pattern.
-4. **`commit` waits on every sink.** A sink left out of `waits` can still be writing, or fail, after
-   the position moved. A sink that registers no output (§2.4-3) cannot be listed at all, so the
-   pattern does not cover a pipeline that has one.
+4. **`commit` waits on every sink that has to receive the data.** A sink left out of `waits` can
+   still be writing, or fail, after the position moved, and it never receives that range. A sink
+   that registers no output (§2.4-3) cannot be listed at all, so the pattern does not cover a
+   pipeline whose destination is one.
 5. **The upper bound comes from an arg.** `CURRENT_TIMESTAMP()` in the two queries gives the range
    read and the value committed two different instants.
 
@@ -201,6 +203,7 @@ reads it, substitutes it, and commits it.
 system:
   state:
     store: gs://example-bucket/state/events-to-bigtable.json
+    waits: [to_bigtable]
     cursors:
       window:
         initial: "2026-01-01T00:00:00Z"
@@ -233,6 +236,7 @@ sinks:
 | parameter | type | description |
 |---|---|---|
 | `state.store` | String | Where the committed positions are kept. One object per pipeline. |
+| `state.waits` | Array<String\> | Required. The steps — sinks or actions — whose completion commits the positions. No default: see §3.2. |
 | `state.cursors.<name>.initial` | String | The position before any run has committed. |
 | `state.cursors.<name>.next` | String | The position this run will commit. An args-style value: a template evaluated once at config load. |
 
@@ -240,17 +244,35 @@ sinks:
 evaluated `next`. Both are substituted over the config text as `${args.*}` are, so the source sees
 two literals.
 
+The `next` template can read the cursor's own committed position as `from`, next to everything an
+args value can read. A position can therefore be computed from the previous one and not only from
+the clock: one partition further, the previous number plus one, or the clock capped at a maximum
+distance from `from` so that a long outage is caught up in bounded pieces (§3.7).
+
 ### 3.2 Lifecycle
 
 1. **Config load.** The process that runs the config reads the store object and remembers its
    generation, evaluates each `next`, generates a run id, and substitutes `${state.*}`. A missing
    object means "no run has committed": `from` is `initial`.
-2. **Assembly.** A commit step is appended to the pipeline, gated on the output of every sink and
-   every action — the control-plane outputs. Nothing has to be listed in `waits`. A sink that
-   registers no output is an assembly error naming the sink (§4.1 removes the cases it can; a sink
-   left without a signal stays unsupported under `system.state`).
+2. **Assembly.** A commit step is appended to the pipeline, gated on the outputs of the steps named
+   in `state.waits`. The reference works as the `waits` of a module does: an unknown name, or a step
+   that registers no output (§2.4-3), is an assembly error naming it. Steps upstream of the named
+   ones are covered through the dependency chain — naming the load-job action that follows a storage
+   sink covers the sink.
 3. **Commit.** The step writes the store object with each cursor set to its `until`, on the condition
    that the object's generation is still the one read at load.
+
+**What a commit means.** The position records "the data up to here reached the named steps", not
+"the job succeeded". A sink that is not named can still be writing when the commit fires; if it
+fails afterwards, the job fails with the position already moved, and that sink never receives the
+range. That is the intended meaning for a side output (a debug sink, a notification) and a loss for
+a destination that was left out by mistake, so three things keep the choice visible:
+
+- `state.waits` is required. There is no default to rely on; waiting on everything is written with
+  the reserved name of §4.3.
+- Assembly logs, and the dry-run report shows, the sinks and actions the commit does not wait for.
+- The user documentation states that a failed job can have moved the position, and that a step
+  outside `state.waits` is not guaranteed to have received the range.
 
 The commit has to be a step of the pipeline: on Dataflow the launching process returns right after
 submission (`MPipeline.main` waits for the job on direct / prism / spark only), so it cannot be
@@ -283,15 +305,18 @@ commit time) so that an outage can be reconstructed afterwards.
 - **Idempotent under bundle retry.** When the precondition fails, the step reads the object: a
   `run.id` equal to its own means an earlier attempt of this same step succeeded, and the step
   reports success.
-- **No commit over failure records.** By default the step refuses to commit when any record was
-  routed to a failure sink during the run — by a module, or by an IO through the pipeline-wide error
-  handler — which closes condition 2 of §2.3. An opt-out exists for pipelines whose dead letter is
-  replayed by other means.
+- **No commit over failure records.** By default the step refuses to commit when a record was routed
+  to a failure sink by one of the named steps or by a step upstream of them, which closes condition
+  2 of §2.3. A record an IO routes through the pipeline-wide error handler is counted whichever step
+  it came from, until it can be attributed to one (§7-3). An opt-out exists for pipelines whose dead
+  letter is replayed by other means.
 - **Monotonic.** `until` earlier than `from` fails the load, before anything runs.
 
-Against §2.3 this leaves the author with two things, and the framework can neither take them away nor
-check them: sinks that tolerate a replay, and a boundary that late rows do not cross — an ingestion
-or update time as the boundary column, and enough lag in `next` (§2.3, late rows).
+Against §2.3 this leaves the author with three things. Condition 4 stays, as a declared choice
+instead of an omission that goes unnoticed: `state.waits` names every step that has to receive the
+data. The other two the framework can neither take away nor check: sinks that tolerate a replay, and
+a boundary that late rows do not cross — an ingestion or update time as the boundary column, and
+enough lag in `next` (§2.3, late rows).
 
 ### 3.5 Overrides, dry run, server launch
 
@@ -299,7 +324,7 @@ or update time as the boundary column, and enough lag in `next` (§2.3, late row
   are, together with a switch that disables the commit (re-processing an old range must not move the
   position).
 - **Dry run and validation.** Read-only: the store is read, the report shows the range the run would
-  take, nothing is committed.
+  take and the steps the commit waits for and does not wait for, nothing is committed.
 - **Server launch.** The server leaves `${state.*}` unresolved in the config it hands to the job, as
   it does for env-derived args (`Config.getLaunchContent`): the job reads the store itself, so the
   generation it commits against is the one it actually read.
@@ -309,27 +334,86 @@ or update time as the boundary column, and enough lag in `next` (§2.3, late row
 - **No lock at launch.** A lease taken at launch needs an expiry, and a crashed job leaves a stale
   one that someone has to clear. Compare-and-set at commit is enough for correctness; an overlap
   costs duplicated work, not data.
-- **No data-derived position.** The position is what `next` evaluated to, not the largest value seen
-  in the data. A data-derived cursor (the maximum of a column over the rows processed) needs an
-  aggregate in the pipeline and a different commit input; it can be added as another kind of cursor
-  later.
-- **No streaming.** Declaring `system.state` in a streaming pipeline is an assembly error.
+- **Nothing decided by the run itself.** The state holds what could be computed when the config was
+  loaded. A value that exists only after the run — a field of a sink's result records or of an
+  action's envelope (a written path, a job id, a count), or the largest value seen in the data — is
+  not stored. It is possible later, because the commit is a step of the pipeline and can take inputs
+  the way a `collect` action does, but it is a different kind of entry and should be declared apart
+  from the cursors: such a value is known at commit only, so the run that produces it cannot use it
+  and the next run reads the previous one; it has no order to check; and used as a read boundary it
+  is weaker than a load-time `until` (the largest timestamp processed leaves no lag for late rows).
+  §3.7 shows how much of this need is met without it.
+- **No streaming.** Declaring `system.state` in a streaming pipeline is an assembly error. The
+  design does not stretch to it:
+  - *When the range is fixed.* `from` and `until` are literals substituted at config load. A
+    streaming job outlives any range fixed at its start; advancing it means a source that reads and
+    moves its own position while running, the change §4.5 declines.
+  - *When the commit fires.* The commit fires once, when the named steps have completed. On an
+    unbounded input the global window never closes, so it would never fire; a commit per window
+    would need the compare-and-set of §3.4 redone for one job that writes repeatedly.
+  - *What "completed" means.* In batch a sink is done when the input is exhausted. In streaming
+    there is only "the results of this window are in", late data can still write into a committed
+    range, and failed records go to the dead letter by default while the job goes on, which the
+    failure-record guard does not survive as designed.
+
+  The need is also smaller. While a streaming job runs, the runner's checkpoints and the source hold
+  the position; an external store matters only when a job is replaced by a new one. That is what
+  `microBatch.outputCheckpoint` was for (§2.4-5): the source saves its own position after each query
+  and reads it at start, with a replay of the last interval on restart. Reconnecting that mode is a
+  separate design; if it shares the store object of §3.3, a batch job and a streaming job can hand
+  the position to each other.
+
+### 3.7 What a load-time cursor covers
+
+The state holds only what can be computed when the config is loaded. That is enough for a position
+the launcher can decide before any data is read, and not for one that only the data or the other
+system can tell.
+
+Covered:
+
+| case | how |
+|---|---|
+| Increment by time over a source that filters on a time column | `next` from the clock. BigQuery, Spanner, the JDBC family, Datastore, Firestore; an HTTP API that takes time parameters (`since` / `until`). The bulk of scheduled increments. |
+| One partition per run (daily or hourly paths, partition decorators) | `next` one step after `from`, the position substituted into the path or the table name. `next` must not step past what is complete yet; see §7-7. |
+| Bounded catch-up after a long outage | `next` as the clock capped at a maximum distance from `from`; the following runs take the rest. |
+| Run numbers and generation names | `next` as `from` plus one. |
+| The previous run's output | When the output location is built from the position (a directory or a table per run), `${state.<name>.from}` names what the previous run wrote, without storing anything the run produced: a comparison with the previous snapshot, the changes since the previous run. |
+| Several positions in one pipeline | One cursor per source with its own lag; all are committed in one write. |
+| A position that moves only when a check passes | The checking action (`failWhen`) is named in `state.waits`. |
+
+Not covered:
+
+| case | why |
+|---|---|
+| Increment by id or sequence number (`id > last maximum`) | The upper bound is not known at load. The load-time lookup of §4.2 would bring it in. |
+| A position issued by the other system: a page or sync token of an API, a log position of change data capture | Known only from a response. |
+| Files by arrival on Cloud Storage ("whatever was added since the last run") | The files source reports no modification time for `gs://` objects. Covered only when the name or path carries the time, as partitions above. |
+| A position per key, the keys known at run time (per tenant, per table of a wildcard read) | Cursors are declared statically in the config. |
+| Values produced by the run (counts, job ids, the largest value processed) | §3.6. |
 
 ## 4. Independent building blocks
 
 Each of these is useful without `system.state`, and §3 reuses their implementation.
 
-### 4.1 Every sink emits a completion signal
+### 4.1 Completion signals for the sinks worth waiting on
 
-The paths of §2.4-3 return a result collection instead of nothing, so any sink can be the target of
-`waits`. For the bigtable sink this means always writing through `withWriteResults()`; the parameter
-stays for compatibility and no longer decides whether the step can be waited on. A fanned-out sink
-registers the union of its instances' results.
+A path of §2.4-3 returns a result collection instead of nothing, so the sink can be the target of
+`waits`. Since `state.waits` names its steps (§3.2), a signal is needed only from the sinks an
+author has reason to name — the destinations of the data — and not from every sink before the
+feature is usable:
 
-Not every path is as direct. Where the Beam write itself returns only `PDone` (the pubsub and auxia
-publishes, the datastore delete) there is no result to forward, and the signal needs another write
-path; these are settled sink by sink in phase 0. A sink that ends up without a signal is documented
-as such and stays the assembly error of §3.2.
+- **First**: `bigtable` (always writing through `withWriteResults()`; the parameter stays for
+  compatibility and no longer decides whether the step can be waited on), `firestore` with
+  `failFast: false`, and fanned-out sinks, which register the union of their instances' results.
+- **Decided sink by sink**: the writes that return only `PDone` (the `pubsub` and `auxia` publishes,
+  the `datastore` delete) have no result to forward and need another write path. For `bigquery`
+  with the Storage Write API the only result Beam offers is the written rows themselves, a per-row
+  cost for what should be a signal — to be measured before it is made the default — and
+  `STREAMING_INSERTS` in a batch pipeline has no result at all. `iceberg` and `debug` are side
+  cases of the same question.
+
+A sink left without a signal is listed in the user docs as not usable in `waits`, and naming it
+stays the assembly error of §3.2.
 
 ### 4.2 An args function that reads external state
 
@@ -355,10 +439,19 @@ The read runs with the identity of the process that loads the config, so the exi
 applies to it: where the server shows or checks a config it did not author (one read back from a
 job), it takes the args as written (`Config.declaredArgs`) and evaluates nothing.
 
+The same shape extends to a query: a function that returns one value of a query result, evaluated
+at load. It fixes, before anything is read, an upper bound that only the source knows — the current
+maximum id — which brings id-based increments within reach of a load-time cursor (§3.7) without
+storing anything the run produced. An id allocated before the lookup and committed after it is
+skipped, the same loss as a late row. Not part of phase 1; listed with the deferred items.
+
 ### 4.3 Waiting on all sinks
 
-A reserved name in `waits` that stands for every sink of the pipeline, so a commit or a success
-marker cannot miss one when a sink is added later.
+A reserved name that stands for every sink of the pipeline, accepted in the `waits` of a module and
+in `state.waits`. It is how "all of them" is written where a step is otherwise named one by one, so
+a commit or a success marker that is meant to cover everything cannot miss a sink added later. When
+one of the sinks registers no output (§2.4-3), the name is an assembly error naming that sink: it
+does not quietly wait on fewer.
 
 ### 4.4 Conditional write in the storage action
 
@@ -383,16 +476,22 @@ resolved at load (§3.2, §4.2) nothing needs it.
   compare-and-set as cheap as a generation precondition and ties the feature to one service.
 - **The `microBatch` checkpoint.** See §2.4-5.
 - **Committing from the launcher after the run.** Not possible on Dataflow (§3.2).
+- **Committing after every sink and action, implicitly.** The first version of this proposal: no
+  `state.waits`, the commit gated on all control-plane outputs. It keeps "the position moved" equal
+  to "the job succeeded", but it lets a side output (a debug sink, a notification) decide whether
+  the position moves, it makes the feature unusable until every sink has a completion signal
+  (§2.4-3 lists how many do not), and it would be the one step whose place in the flow does not come
+  from references. Naming the steps costs the equality; §3.2 says how the cost is kept visible.
 
 ## 6. Phases
 
 | phase | content |
 |---|---|
-| 0 | §4.1: completion signal for every sink path of §2.4-3 — bigtable, firestore, bigquery, debug and fanned-out sinks first, the `PDone`-only writes (pubsub, auxia, datastore delete) and iceberg decided sink by sink — with tests that `waits` resolves on each, and the sinks left without a signal listed in the user docs. |
+| 0 | §4.1, first group: completion signal for bigtable, firestore and fanned-out sinks, with tests that `waits` resolves on each. The other paths of §2.4-3 are listed in the user docs as not usable in `waits` and decided sink by sink afterwards (bigquery with the Storage Write API after measuring). |
 | 1 | §4.2 and §4.4 (including how the generation read at load reaches the action), then §4.3: the manual pattern becomes short and gets a literal lower bound. User docs for the pattern. |
-| 2 | `system.state` on Cloud Storage: load, substitution, the appended commit step, compare-and-set, run-id idempotence, dry run. |
+| 2 | `system.state` on Cloud Storage: load, `next` reading `from`, substitution, the commit step gated on `state.waits`, the list of steps it does not wait for, compare-and-set, run-id idempotence, dry run. |
 | 3 | The failure-record guard, the history objects, launch overrides, the range in the Pipeline Builder and the MCP launch response. |
-| deferred | Per-source `incremental`, data-derived cursors, a lease at launch, stores other than Cloud Storage. |
+| deferred | Per-source `incremental`; values taken from step outputs and data-derived positions (§3.6); the load-time query lookup (§4.2); polling sources in streaming, with the store object shared (§3.6); a lease at launch; stores other than Cloud Storage. |
 
 ## 7. Open questions
 
@@ -400,11 +499,22 @@ resolved at load (§3.2, §4.2) nothing needs it.
    (`previous` / `next`?).
 2. **An empty range.** When `until` equals `from`, run the pipeline over nothing, or skip it and
    leave the store untouched?
-3. **Counting failure records.** The guard of §3.4 needs the failure collections of every module at
-   the commit step; how that is wired through `MErrorHandler` when failures are unioned into one
-   pipeline-wide sink is not designed yet.
+3. **Counting failure records.** The guard of §3.4 needs, at the commit step, the failure collections
+   of the named steps and of the steps upstream of them. How that is wired through `MErrorHandler`
+   is not designed yet, and neither is the attribution of a record an IO routed through the
+   pipeline-wide handler: until it has one, such a record blocks the commit whichever step it came
+   from.
 4. **Jobs split into tasks.** Tasks that share a config and args (Cloud Batch, a Cloud Run job with
    several tasks) would each commit, and all but one would fail the precondition. Reject
    `system.state` when the task count is above one, or commit from task 0 only?
 5. **Overlap policy.** Whether to offer more than "the later commit fails" — for example skipping a
    run when the previous one is known to be alive.
+6. **`waits` per cursor.** One `state.waits` for the whole state keeps the commit a single write. A
+   pipeline with two sources feeding two unrelated sinks might want each cursor to wait on its own
+   sink; that means one commit per cursor, or one store object per cursor.
+7. **Helpers for `next`.** A position computed from `from` (§3.1) needs date arithmetic and a
+   comparison with the clock: one step further only when that step is complete, the clock capped at
+   a distance from `from`. Whether the template engine expresses these acceptably as it is, or the
+   cursor should take them as parameters (a step, a maximum distance, a lag), is not settled, and no
+   example of such a `next` has been run. It is tied to question 2: a fixed-step cursor whose next
+   step is not complete yet has to leave the position where it is.

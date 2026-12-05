@@ -39,8 +39,8 @@ user-facing documentation lives in `src/main/resources/server/docs/` and is bund
   querying sketches, tests, and what has to be measured or decided before acceptance.
 * [Incremental State](incremental-state.md) — incremental batch jobs that resume from the position the
   last successful run reached (proposal): the pattern the current modules allow and the conditions it
-  depends on, a `system.state` cursor read at config load and committed after every sink, the smaller
-  building blocks, phases and open questions.
+  depends on, a `system.state` cursor read at config load and committed after the steps it names, what
+  a load-time cursor covers, the smaller building blocks, phases and open questions.
 
 ## Writing a new one
 
