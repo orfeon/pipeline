@@ -1,7 +1,9 @@
 # Incremental State (Design Document)
 
-Status: **Proposal** — nothing in §3–§4 is implemented. §2 describes what the current code allows; it
-was derived by reading the code, and its example config has not been run end to end.
+Status: **Proposal** for `system.state` (§3, phases 2–3): not implemented. **Implemented** for the
+building blocks of §4: phase 0 (§4.1, first group) in #315, phase 1 (§4.2 – §4.4) in #317, with the
+user guide `server/docs/incremental.md`. §2 describes what the code allowed before those two
+changes; it was derived by reading the code, and its example config has not been run end to end.
 
 Scope: incremental batch pipelines — a job that runs on a schedule and processes only the data after
 the position the previous successful run reached (the typical case: every hour, read the rows of a
@@ -166,6 +168,9 @@ Two properties of BigQuery also need attention:
    the `env` allow-list and secrets; none reads a storage object or a query result. This is why the
    lower bound is a subquery and not a literal, with the scan-volume consequence above, and why the
    pattern is tied to a source that can join its own state table.
+
+   Phase 1 (§6, #317) adds that function (§4.2), which removes this limit for a value kept in a
+   Cloud Storage object.
 2. **Sources do not wait at run time.** `Source.create` receives the `waits` collections and the
    assembly loop orders the modules by them, but no module under `module/source` applies them
    (`getWaits()` is used by sinks, transforms and `Action` only). A step that fixes the range first
@@ -432,20 +437,42 @@ literal, which restores partition pruning and removes the state table:
 ```yaml
 system:
   args:
-    from: "${utils.storage.read('gs://example-bucket/state/events.txt', '2026-01-01T00:00:00Z')}"
+    statePath: gs://example-bucket/state/events.txt
+    from: "${utils.storage.read('${args.statePath}', '2026-01-01T00:00:00Z')}"
+    fromGeneration: "${utils.storage.generation('${args.statePath}')}"   # §4.4
     until: "${utils.datetime.currentTimestamp(-5, 'MINUTES', 'MINUTES')}"
 actions:
   - name: commit
     module: storage
-    waits: [to_bigtable]
+    waits: [sinks.*]                                  # §4.3
     parameters:
-      output: gs://example-bucket/state/events.txt
+      output: ${args.statePath}
       content: "${args.until}"
+      ifGenerationMatch: ${args.fromGeneration}       # §4.4
 ```
 
 The read runs with the identity of the process that loads the config, so the existing precaution
 applies to it: where the server shows or checks a config it did not author (one read back from a
 job), it takes the args as written (`Config.declaredArgs`) and evaluates nothing.
+
+As implemented (#317, `config/ArgsStorage`):
+
+- **Args only.** `utils` is a variable shared by every template, so the function is not added to it:
+  the args data model carries its own `utils` with `storage` in it, which hides the shared one
+  while an arg is evaluated. Anywhere else `utils.storage` does not exist.
+- **`gs://` only.** A local path is refused: the loader may be a server evaluating a config it did
+  not author, and a file of that machine must not be readable through a config.
+- **One plain value.** The content is spliced into the config text, and whoever can write the
+  object is not always who wrote the config. It is held to the rule of the other values a config
+  does not author (`Config.isPlainArgText`: none of `$ # { } < ' " \`), limited to 4096 bytes, and
+  stripped of surrounding white space. A refused content is not quoted in the error.
+- **One read per object per load.** Every `read` and `generation` of a path answers from the same
+  read, which is what §4.4 needs. A missing object is an error unless a default is given.
+- **Resolved by the loader.** The value is frozen into `getContent()` and `getLaunchContent()`: a
+  launched job does not read again, so the range the launcher decided is the range the job
+  processes. An arg that also depends on `env` follows the rule of env-derived args instead and is
+  left to the process that runs the config. An arg passed at launch wins, and the object is then
+  not read for it.
 
 The same shape extends to a query: a function that returns one value of a query result, evaluated
 at load. It fixes, before anything is read, an upper bound that only the source knows — the current
@@ -461,13 +488,37 @@ a commit or a success marker that is meant to cover everything cannot miss a sin
 one of the sinks registers no output (§2.4-3), the name is an assembly error naming that sink: it
 does not quietly wait on fewer.
 
+As implemented (#317): the name is `sinks.*`, in the `waits` of any module (`state.waits` comes
+with phase 2). It stands for the sinks of the `sinks` section that are not ignored; the failure
+sinks of `system.failure` are not among them. In a sink it stands for every other sink, and a
+pipeline with no sink to wait on is an error as well. A fanned-out sink counts once, through the
+result phase 0 gave it. The name could not be written before — `waits` has no wildcard, so
+`sinks.*` matched no output even with a module called `sinks` — and reserving it breaks no config.
+The Pipeline Builder canvas rebuilds `waits` from the drawn connections; it now carries the name in
+node data, since losing it in a round trip would leave a commit that waits on nothing.
+
 ### 4.4 Conditional write in the storage action
 
 A precondition on the `storage` action (create only, or generation match). Create-only works on its
 own. Generation match gives the manual pattern the compare-and-set of §3.4 only once the generation
 observed at load reaches the action: `utils.storage.read` of §4.2 returns the content alone, so the
-generation of that same read has to be exposed as well (a companion function or a second arg filled
-by the read). How is part of phase 1; until then the claim is limited to create-only.
+generation of that same read has to be exposed as well.
+
+As implemented (#317): a companion function, `utils.storage.generation(path)`, answers from the
+read that `utils.storage.read` used (`0` while the object does not exist), and the action takes it
+as `ifGenerationMatch` (`0`: create only), sent as the precondition of the insert request. One
+config therefore covers the first run and the following ones (the example of §4.2).
+
+An action firing is executed at least once, and the second execution of a write that went through
+finds the object at a generation it did not expect. So when the precondition fails the action
+reads the object: holding exactly the content to write, it counts as written and the firing
+succeeds without writing; anything else fails the firing without retry, naming both generations.
+The cost of that rule is that two writers of the same content are not told apart — harmless for a
+position (both runs covered the same range), wrong for a lock, whose content has to hold something
+unique to the run. §3.4 reaches the same idempotence with a run id in the object instead.
+
+The condition is supported for `gs://` paths only (`util/cloud/VersionedObjectStore`, which §3.3
+is meant to reuse); the action's unconditional write is unchanged.
 
 ### 4.5 Not proposed: sources that wait at run time
 
@@ -496,7 +547,7 @@ resolved at load (§3.2, §4.2) nothing needs it.
 | phase | content |
 |---|---|
 | 0 | §4.1, first group: completion signal for bigtable, firestore, the datastore delete and fanned-out sinks, with tests that `waits` resolves on each. The other paths of §2.4-3 are listed in the user docs as not usable in `waits` and decided sink by sink afterwards (bigquery with the Storage Write API after measuring). Implemented in #315. |
-| 1 | §4.2 and §4.4 (including how the generation read at load reaches the action), then §4.3: the manual pattern becomes short and gets a literal lower bound. User docs for the pattern. |
+| 1 | §4.2 and §4.4 (including how the generation read at load reaches the action), then §4.3: the manual pattern becomes short and gets a literal lower bound. User docs for the pattern. Implemented in #317. |
 | 2 | `system.state` on Cloud Storage: load, `next` reading `from`, substitution, the commit step gated on `state.waits`, the list of steps it does not wait for, compare-and-set, run-id idempotence, dry run. |
 | 3 | The failure-record guard, the history objects, launch overrides, the range in the Pipeline Builder and the MCP launch response. |
 | deferred | Per-source `incremental`; values taken from step outputs and data-derived positions (§3.6); the load-time query lookup (§4.2); polling sources in streaming, with the store object shared (§3.6); a lease at launch; stores other than Cloud Storage. |
