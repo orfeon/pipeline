@@ -791,6 +791,9 @@ public class Config implements Serializable {
      * {@link #resolveArgs(JsonObject, Map)} against the given environment: a templated value may read the
      * variables {@link ArgsEnv} allows as {@code ${env.<NAME>}}, so that processes sharing a config and args
      * (the tasks of a job) resolve it differently.
+     * <p>
+     * A templated value may also read a Cloud Storage object ({@code utils.storage}, {@link ArgsStorage}): like
+     * {@code env}, it is offered to args values only.
      */
     static ResolvedArgs resolveArgs(final JsonObject configJson, final Map<String, String> paramsArgs, final Map<String, String> env) {
         final Map<String, String> args = declaredArgs(configJson);
@@ -805,6 +808,8 @@ public class Config implements Serializable {
             return new ResolvedArgs(resolved, envArgs);
         }
 
+        // one for the whole load: each object is read once, whichever args ask for it
+        final Map<String, Object> utils = TemplateUtil.utilsWith("storage", new ArgsStorage());
         final Map<String,String> values = new LinkedHashMap<>();
         for(final Map.Entry<String,String> entry : args.entrySet()) {
             final String value;
@@ -821,9 +826,16 @@ public class Config implements Serializable {
                 final ArgsEnv.Model envModel = new ArgsEnv.Model(env);
                 final Map<String, Object> data = new LinkedHashMap<>(values);
                 data.put("env", envModel);
+                data.put("utils", utils);
                 try {
                     value = TemplateUtil.executeStrictTemplate(entryValue, data);
                 } catch (final RuntimeException e) {
+                    for(Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
+                        if(cause instanceof ArgsStorage.ReadException read) {
+                            // the template engine names the function that failed, not why
+                            throw new IllegalArgumentException("args." + entry.getKey() + ": " + read.getMessage(), read);
+                        }
+                    }
                     final List<String> unset = e.getCause() instanceof freemarker.core.InvalidReferenceException reference
                             ? blamedEnvReads(reference.getBlamedExpressionString(), envModel.missing())
                             : List.of();

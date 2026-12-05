@@ -44,7 +44,7 @@ export function openModuleConfig(nodeId) {
     // Build config object excluding internal properties; fields the canvas
     // does not model (`extra`) are shown inline so they can be edited too
     const configObj = {};
-    const internalProps = ['moduleName', 'moduleType', 'name', 'outputSchema', 'output', 'outputNames', 'waits', 'sideInputs', 'extra'];
+    const internalProps = ['moduleName', 'moduleType', 'name', 'outputSchema', 'output', 'outputNames', 'waits', 'sideInputs', 'extra', 'reservedWaits'];
     for (const key in data) {
         if (Object.prototype.hasOwnProperty.call(data, key) && internalProps.indexOf(key) === -1) {
             configObj[key] = data[key];
