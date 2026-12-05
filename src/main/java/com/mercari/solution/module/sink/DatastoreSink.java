@@ -95,6 +95,10 @@ public class DatastoreSink extends Sink {
                     .v1()
                     .deleteEntity()
                     .withProjectId(projectId);
+            if(!parameters.enableRampupThrottling) {
+                // as in write mode: Beam throttles the ramp-up unless told not to
+                delete = delete.withRampupThrottlingDisabled();
+            }
             if(parameters.emulatorHost != null) {
                 delete = delete.withLocalhost(parameters.emulatorHost);
             }
