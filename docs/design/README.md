@@ -37,6 +37,10 @@ user-facing documentation lives in `src/main/resources/server/docs/` and is bund
 * [Profile Transform Engine](profile-engine.md) — how that contract runs on Beam (stage 1 implemented): the sketch
   pass and the counting pass, keys, finalize and files, the measurement behind counting bins instead of
   querying sketches, tests, and what has to be measured or decided before acceptance.
+* [Incremental State](incremental-state.md) — incremental batch jobs that resume from the position the
+  last successful run reached (proposal): the pattern the current modules allow and the conditions it
+  depends on, a `system.state` cursor read at config load and committed after every sink, the smaller
+  building blocks, phases and open questions.
 
 ## Writing a new one
 
