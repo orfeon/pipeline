@@ -111,7 +111,12 @@ first launch: the source dry-runs its query at assembly to get the schema.
 The state table is append-only on purpose: an INSERT does not conflict with a concurrent INSERT, a
 duplicate row is harmless under `MAX`, and the table doubles as a run history.
 
-A re-run or a backfill passes `args.until` at launch.
+Passing `args.until` at launch caps the pending range: a backfill taken in pieces, or a run that has
+to stop at a known instant. It does not re-process a range that is already committed. The lower bound
+is always the committed `MAX(until)`, so an `until` at or before it selects no row, the job succeeds
+and `commit` appends a stale row (harmless under `MAX`, but nothing was read again). Re-processing a
+committed range needs the lower bound overridden as well: an arg in place of the subquery for that
+launch, or the newer rows removed from the state table.
 
 ### 2.3 Conditions the author has to meet
 
@@ -120,14 +125,24 @@ Each of these is easy to miss and none is checked for the author:
 1. **`withWriteResults: true` on the bigtable sink.** With the default `false` the sink registers no
    output, so `waits: [to_bigtable]` cannot be resolved and assembly fails with
    `No input for modules: commit`.
-2. **`failFast` left at its batch default.** With `system.failure.failFast: false` and a failure
-   sink, failed records go to the dead letter, the job succeeds, `commit` fires, and those rows are
-   never read again.
+2. **A failed record has to fail the job.** A record that goes to the dead letter instead leaves the
+   job successful: `commit` fires and that row is never read again. There are two ways there, and
+   leaving `failFast` unset closes only the first:
+   - a module with `failFast: false`, set on the module or inherited from `system.failure.failFast`
+     (unset, a module's `failFast` is `true` in batch);
+   - the pipeline-wide error handler, attached to the IOs themselves (`BigtableIO.Write`, the
+     BigQuery read) whenever `system.failure` has `sinks` and `union: true` and
+     `system.failure.failFast` is not explicitly `true` — an unset value counts as `false` there. A
+     mutation the IO gives up on is then routed to the dead letter although every module is fail-fast.
+
+   So: `system.failure.failFast: true`, or no unioned failure sinks, and no module with
+   `failFast: false`.
 3. **Writes that tolerate a replay.** The default `timestampType: server` adds a cell version per
    replay, and lets an older overlapping run overwrite newer values. A mutation that accumulates
    (`ADD_TO_CELL`) cannot be used with this pattern.
 4. **`commit` waits on every sink.** A sink left out of `waits` can still be writing, or fail, after
-   the position moved.
+   the position moved. A sink that registers no output (§2.4-3) cannot be listed at all, so the
+   pattern does not cover a pipeline that has one.
 5. **The upper bound comes from an arg.** `CURRENT_TIMESTAMP()` in the two queries gives the range
    read and the value committed two different instants.
 
@@ -153,14 +168,27 @@ Two properties of BigQuery also need attention:
    assembly loop orders the modules by them, but no module under `module/source` applies them
    (`getWaits()` is used by sinks, transforms and `Action` only). A step that fixes the range first
    and a source that reads after it cannot be sequenced.
-3. **Not every sink can be waited on.** Three sink paths register no output: `bigtable` with
-   `withWriteResults: false` (the default), `datastore` with `delete: true`, and `firestore` with
-   `failFast: false`.
+3. **Not every sink can be waited on.** A sink that returns no result collection registers no
+   output, and many paths do:
+   - always: `pubsub`, `auxia`, `iceberg`, `debug`;
+   - by parameter: `bigtable` with `withWriteResults: false` (the default), `datastore` with
+     `delete: true`, `firestore` with `failFast: false`, and `bigquery` whenever it produces no
+     result — `outputResult: false` (the default for `STORAGE_WRITE_API` and
+     `STORAGE_API_AT_LEAST_ONCE`), or `STREAMING_INSERTS` in a batch pipeline;
+   - by shape: a sink fanned out over a wildcard input with `${input.*}` in its parameters. The
+     per-input instances are applied and their results dropped, so the sink registers nothing
+     whatever its module.
+
+   The other sinks (`spanner`, `storage`, `files`, `jdbc`, `postgres`, `http`, `grpc`, `tasks`,
+   `localH2`) always register a result, as does `bigquery` with batch load jobs and `outputResult`
+   left at its default.
 4. **No lock.** Nothing prevents two runs of the same config from being alive together. The pattern
    survives it; the work is done twice.
-5. **The `microBatch` checkpoint is not this.** The bigquery source's `microBatch.outputCheckpoint`
-   is streaming only, and the checkpoint is written on the source side after a query, not after the
-   sinks succeeded.
+5. **The `microBatch` checkpoint is not this.** The bigquery source declares and documents
+   `mode: microBatch` with `microBatch.outputCheckpoint`, but the mode is not connected in the
+   current code: `BigQuerySource.expand` handles `batch` and `view` only, and nothing calls the
+   micro-batch implementation. As written it is also a streaming mode whose checkpoint is saved on
+   the source side after a query, not after the sinks succeeded.
 
 ## 3. Proposal: `system.state`
 
@@ -219,7 +247,8 @@ two literals.
    object means "no run has committed": `from` is `initial`.
 2. **Assembly.** A commit step is appended to the pipeline, gated on the output of every sink and
    every action — the control-plane outputs. Nothing has to be listed in `waits`. A sink that
-   registers no output is an assembly error naming the sink (§4.1 removes the known cases).
+   registers no output is an assembly error naming the sink (§4.1 removes the cases it can; a sink
+   left without a signal stays unsupported under `system.state`).
 3. **Commit.** The step writes the store object with each cursor set to its `until`, on the condition
    that the object's generation is still the one read at load.
 
@@ -254,13 +283,15 @@ commit time) so that an outage can be reconstructed afterwards.
 - **Idempotent under bundle retry.** When the precondition fails, the step reads the object: a
   `run.id` equal to its own means an earlier attempt of this same step succeeded, and the step
   reports success.
-- **No commit over failure records.** By default the step refuses to commit when any module routed
-  records to a failure sink during the run, which closes condition 2 of §2.3. An opt-out exists for
-  pipelines whose dead letter is replayed by other means.
+- **No commit over failure records.** By default the step refuses to commit when any record was
+  routed to a failure sink during the run — by a module, or by an IO through the pipeline-wide error
+  handler — which closes condition 2 of §2.3. An opt-out exists for pipelines whose dead letter is
+  replayed by other means.
 - **Monotonic.** `until` earlier than `from` fails the load, before anything runs.
 
-Against §2.3 this leaves the author with one condition — sinks that tolerate a replay — and that one
-cannot be taken away by the framework.
+Against §2.3 this leaves the author with two things, and the framework can neither take them away nor
+check them: sinks that tolerate a replay, and a boundary that late rows do not cross — an ingestion
+or update time as the boundary column, and enough lag in `next` (§2.3, late rows).
 
 ### 3.5 Overrides, dry run, server launch
 
@@ -290,9 +321,15 @@ Each of these is useful without `system.state`, and §3 reuses their implementat
 
 ### 4.1 Every sink emits a completion signal
 
-The three paths of §2.4-3 return a result collection instead of nothing, so any sink can be the
-target of `waits`. For the bigtable sink this means always writing through `withWriteResults()`; the
-parameter stays for compatibility and no longer decides whether the step can be waited on.
+The paths of §2.4-3 return a result collection instead of nothing, so any sink can be the target of
+`waits`. For the bigtable sink this means always writing through `withWriteResults()`; the parameter
+stays for compatibility and no longer decides whether the step can be waited on. A fanned-out sink
+registers the union of its instances' results.
+
+Not every path is as direct. Where the Beam write itself returns only `PDone` (the pubsub and auxia
+publishes, the datastore delete) there is no result to forward, and the signal needs another write
+path; these are settled sink by sink in phase 0. A sink that ends up without a signal is documented
+as such and stays the assembly error of §3.2.
 
 ### 4.2 An args function that reads external state
 
@@ -325,8 +362,11 @@ marker cannot miss one when a sink is added later.
 
 ### 4.4 Conditional write in the storage action
 
-A precondition on the `storage` action (create only, or generation match). With §4.2 it gives the
-manual pattern the compare-and-set of §3.4.
+A precondition on the `storage` action (create only, or generation match). Create-only works on its
+own. Generation match gives the manual pattern the compare-and-set of §3.4 only once the generation
+observed at load reaches the action: `utils.storage.read` of §4.2 returns the content alone, so the
+generation of that same read has to be exposed as well (a companion function or a second arg filled
+by the read). How is part of phase 1; until then the claim is limited to create-only.
 
 ### 4.5 Not proposed: sources that wait at run time
 
@@ -348,8 +388,8 @@ resolved at load (§3.2, §4.2) nothing needs it.
 
 | phase | content |
 |---|---|
-| 0 | §4.1: completion signal for the bigtable, datastore and firestore sink paths, with tests that `waits` resolves on each. |
-| 1 | §4.2 and §4.4, then §4.3: the manual pattern becomes short and gets a literal lower bound. User docs for the pattern. |
+| 0 | §4.1: completion signal for every sink path of §2.4-3 — bigtable, firestore, bigquery, debug and fanned-out sinks first, the `PDone`-only writes (pubsub, auxia, datastore delete) and iceberg decided sink by sink — with tests that `waits` resolves on each, and the sinks left without a signal listed in the user docs. |
+| 1 | §4.2 and §4.4 (including how the generation read at load reaches the action), then §4.3: the manual pattern becomes short and gets a literal lower bound. User docs for the pattern. |
 | 2 | `system.state` on Cloud Storage: load, substitution, the appended commit step, compare-and-set, run-id idempotence, dry run. |
 | 3 | The failure-record guard, the history objects, launch overrides, the range in the Pipeline Builder and the MCP launch response. |
 | deferred | Per-source `incremental`, data-derived cursors, a lease at launch, stores other than Cloud Storage. |
