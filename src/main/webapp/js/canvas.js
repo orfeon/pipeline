@@ -351,6 +351,19 @@ export const NODE_CONFIG_PROPS = ['schema', 'strategy', 'trigger', 'operation', 
 const CANVAS_MANAGED_PROPS = ['name', 'module', 'parameters', 'inputs', 'waits', 'sideInputs'];
 
 /**
+ * Names in `waits` that stand for a set of modules instead of naming one (`sinks.*`: every sink).
+ * No connection can draw them, so they are kept in node data (`reservedWaits`) and written back by
+ * exportModules: a step that waits on every sink must not lose that wait in a canvas round trip.
+ */
+export const RESERVED_WAITS = ['sinks.*'];
+
+function reservedWaitsOf(config) {
+    return ((config && Array.isArray(config.waits)) ? config.waits : []).filter(function(name) {
+        return RESERVED_WAITS.indexOf(name) >= 0;
+    });
+}
+
+/**
  * The fields of a module config the canvas has no representation for
  * (e.g. description, args, outputType, outputFailure, failureSinks). They are
  * carried through node data untouched and written back by exportModules.
@@ -402,6 +415,8 @@ export function addModuleToCanvas(moduleName, moduleType, config) {
             }
         });
         nodeData.extra = extractExtraProps(config);
+        const reservedWaits = reservedWaitsOf(config);
+        if (reservedWaits.length > 0) nodeData.reservedWaits = reservedWaits;
     }
 
     const nodeId = editor.addNode(
@@ -739,7 +754,7 @@ function exportModules() {
                 if (inputs.length > 0) moduleConfig.inputs = inputs;
             }
 
-            const waits = extractConnectionNames(node.inputs, 'input_2', nodeMap);
+            const waits = (data.reservedWaits || []).concat(extractConnectionNames(node.inputs, 'input_2', nodeMap));
             if (waits.length > 0) moduleConfig.waits = waits;
 
             const sideInputs = extractConnectionNames(node.inputs, 'input_3', nodeMap);
@@ -844,6 +859,7 @@ function renderConfig(config) {
             }
         }
         (moduleConfig.waits || []).forEach(function(waitName) {
+            if (RESERVED_WAITS.indexOf(waitName) >= 0) return;   // kept in node data, see RESERVED_WAITS
             connect(waitName, nodeId, 'input_2');
         });
         (moduleConfig.sideInputs || []).forEach(function(siName) {

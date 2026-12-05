@@ -21,6 +21,10 @@ Modules are **not** built in file order. `apply` repeatedly walks sources, trans
 any module whose dependencies are already available in the `outputs` map (`name → MCollection`):
 
 - A module is buildable once all of its `inputs`, `waits`, and `sideInputs` names exist in `outputs`.
+- **`sinks.*` in `waits`** (`MPipeline.WAITS_ALL_SINKS`, `resolveWaitNames`) — a reserved name standing for
+  every non-ignored sink of the config (in a sink: every other one). It is expanded once all of them are in
+  `executedModuleNames`; a sink that was built and registered no output is an assembly error naming it, not
+  a silent omission.
 - Built module outputs are registered under `<name>` (and extra tagged outputs as additional keys), and the
   name is added to `executedModuleNames`.
 - The loop continues until every module is built. If a full pass adds nothing new, it throws
@@ -74,6 +78,14 @@ config and args (the tasks of a Cloud Batch / Cloud Run job) resolve it differen
 which args are env-derived (the template read `env`, or refers to an arg that did). `Config.getContent()` is
 what the loading process resolved; `Config.getLaunchContent()` keeps the env-derived args and their
 placeholders unresolved, and is what a launcher hands to the process that will run the config.
+An arg template can also read a small Cloud Storage object, `utils.storage.read(path[, default])` /
+`utils.storage.generation(path)` (`config/ArgsStorage`, one instance and one read per object per load; put in
+the args data model as `utils`, where it hides the shared variable of that name, so it exists in args only).
+Unlike an env-derived arg, the value is resolved by the loader and frozen into both contents: a launched job
+does not read the object again. The content is held to `Config.isPlainArgText`, as the other values a config
+does not author. `util/cloud/VersionedObjectStore` is the read-with-generation / write-if-generation-match
+store behind it and behind the storage action's `ifGenerationMatch` (`gs://`, and `memory://` in tests) —
+see `docs/design/incremental-state.md` §4.2 / §4.4.
 
 **Imports.** `system.imports` (`base` + `files`) compose a config from multiple files.
 

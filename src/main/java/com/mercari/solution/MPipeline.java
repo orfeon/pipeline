@@ -197,16 +197,17 @@ public class MPipeline {
         checkModuleNames(config);
         final Set<String> moduleNames = moduleNames(config);
         final Set<String> controlOutputModuleNames = controlOutputModuleNames(config);
+        final Map<String, String> sinkModules = sinkModules(config);
 
         final int size = moduleNames.size();
 
         try(final MErrorHandler errorHandler = MErrorHandler.createPipelineErrorHandler(pipeline, config)) {
             int preOutputSize = 0;
             while(preOutputSize < size) {
-                setResult(pipeline, config.getSources(), outputs, executedModuleNames, controlOutputModuleNames, errorHandler);
-                setResult(pipeline, config.getTransforms(), outputs, executedModuleNames, controlOutputModuleNames, errorHandler);
-                setResult(pipeline, config.getSinks(), outputs, executedModuleNames, controlOutputModuleNames, errorHandler);
-                setResult(pipeline, config.getActions(), outputs, executedModuleNames, controlOutputModuleNames, errorHandler);
+                setResult(pipeline, config.getSources(), outputs, executedModuleNames, controlOutputModuleNames, sinkModules, errorHandler);
+                setResult(pipeline, config.getTransforms(), outputs, executedModuleNames, controlOutputModuleNames, sinkModules, errorHandler);
+                setResult(pipeline, config.getSinks(), outputs, executedModuleNames, controlOutputModuleNames, sinkModules, errorHandler);
+                setResult(pipeline, config.getActions(), outputs, executedModuleNames, controlOutputModuleNames, sinkModules, errorHandler);
                 if(preOutputSize == executedModuleNames.size()) {
                     moduleNames.removeAll(executedModuleNames);
                     final String message = String.format("No input for modules: %s", String.join(",", moduleNames));
@@ -225,6 +226,7 @@ public class MPipeline {
             final Map<String, MCollection> outputs,
             final Set<String> executedModuleNames,
             final Set<String> controlOutputModuleNames,
+            final Map<String, String> sinkModules,
             final MErrorHandler errorHandler) {
 
         final List<ModuleConfig> notDoneModules = new ArrayList<>();
@@ -245,11 +247,12 @@ public class MPipeline {
             }
 
             // Add queue if wait not done.
-            if(!outputs.keySet().containsAll(moduleConfig.getWaits())) {
+            final Set<String> waitNames = resolveWaitNames(moduleConfig, sinkModules, outputs, executedModuleNames);
+            if(waitNames == null || !outputs.keySet().containsAll(waitNames)) {
                 notDoneModules.add(moduleConfig);
                 continue;
             }
-            final List<MCollection> waits = moduleConfig.getWaits()
+            final List<MCollection> waits = waitNames
                     .stream()
                     .map(outputs::get)
                     .toList();
@@ -341,7 +344,71 @@ public class MPipeline {
         if(notDoneModules.size() == moduleConfigs.size()) {
             return;
         }
-        setResult(pipeline, notDoneModules, outputs, executedModuleNames, controlOutputModuleNames, errorHandler);
+        setResult(pipeline, notDoneModules, outputs, executedModuleNames, controlOutputModuleNames, sinkModules, errorHandler);
+    }
+
+    /**
+     * In {@code waits}: every sink of the pipeline. It is how "all of them" is written where steps are
+     * otherwise named one by one, so that a step meant to follow all the writes (a commit, a success
+     * marker) does not miss a sink added later.
+     */
+    static final String WAITS_ALL_SINKS = "sinks.*";
+
+    /**
+     * The names a module waits on, with {@link #WAITS_ALL_SINKS} replaced by the sinks it stands
+     * for (the module itself excepted). Returns null while one of those sinks has not been built
+     * yet, so the caller re-queues the module.
+     * <p>
+     * A sink that registers no result cannot be waited on, and the name does not quietly wait on
+     * fewer sinks because of it: that is an error naming the sink.
+     */
+    private static Set<String> resolveWaitNames(
+            final ModuleConfig moduleConfig,
+            final Map<String, String> sinkModules,
+            final Map<String, MCollection> outputs,
+            final Set<String> executedModuleNames) {
+
+        if(!moduleConfig.getWaits().contains(WAITS_ALL_SINKS)) {
+            return moduleConfig.getWaits();
+        }
+        final Set<String> waitNames = new LinkedHashSet<>(moduleConfig.getWaits());
+        waitNames.remove(WAITS_ALL_SINKS);
+
+        final List<String> sinkNames = sinkModules.keySet().stream()
+                .filter(name -> !name.equals(moduleConfig.getName()))
+                .toList();
+        if(sinkNames.isEmpty()) {
+            throw new IllegalModuleException(moduleConfig.getName(), moduleConfig.getModule(),
+                    "waits: " + WAITS_ALL_SINKS + " stands for every sink of the pipeline, and there is no"
+                            + (sinkModules.isEmpty() ? "" : " other") + " sink to wait on");
+        }
+        for(final String sinkName : sinkNames) {
+            if(!executedModuleNames.contains(sinkName)) {
+                return null;
+            }
+        }
+        final List<String> withoutResult = sinkNames.stream()
+                .filter(name -> !outputs.containsKey(name))
+                .map(name -> name + " (module: " + sinkModules.get(name) + ")")
+                .toList();
+        if(!withoutResult.isEmpty()) {
+            throw new IllegalModuleException(moduleConfig.getName(), moduleConfig.getModule(),
+                    "waits: " + WAITS_ALL_SINKS + " cannot be used, because these sinks register no result to wait on: "
+                            + String.join(", ", withoutResult)
+                            + ". Name the sinks to wait on instead of " + WAITS_ALL_SINKS);
+        }
+        waitNames.addAll(sinkNames);
+        return waitNames;
+    }
+
+    /** The sinks the pipeline builds (name to module), in the order of the config. */
+    private static Map<String, String> sinkModules(final Config config) {
+        final Map<String, String> sinkModules = new LinkedHashMap<>();
+        config.getSinks().stream()
+                .filter(Objects::nonNull)
+                .filter(c -> c.getIgnore() == null || !c.getIgnore())
+                .forEach(c -> sinkModules.put(c.getName(), c.getModule()));
+        return sinkModules;
     }
 
     /**
