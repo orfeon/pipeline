@@ -96,7 +96,10 @@ When `failFast` is `true`, the module outputs a write summary after completion:
 | numWrites | INT32 | Number of documents written.             |
 | numBytes  | INT64 | Total bytes written.                     |
 
-When `failFast` is `false`, failed writes are sent to the error handler and no summary output is produced.
+When `failFast` is `false`, failed writes are sent to the error handler and the output holds no record: with
+its dead letter queue Beam reports the failed writes only. The output is still registered with the schema
+above, and it is complete only once the writes are, so another step can name this sink in its `waits` in both
+cases.
 
 When `delete` is `true`, the write summary is also output.
 

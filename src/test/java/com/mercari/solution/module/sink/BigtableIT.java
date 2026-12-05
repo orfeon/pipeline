@@ -61,7 +61,95 @@ public class BigtableIT {
             admin.createTable(CreateTableRequest.of("RoundTrip").addFamily("f"));
             admin.createTable(CreateTableRequest.of("DeleteTest").addFamily("f"));
             admin.createTable(CreateTableRequest.of("NoQualifiers").addFamily("f"));
+            admin.createTable(CreateTableRequest.of("WaitsTest").addFamily("f"));
         }
+    }
+
+    /**
+     * The sink emits its write results with the default parameters too (withWriteResults left
+     * out), so a step waiting on it is assembled and fires once the rows are written.
+     */
+    @Test
+    public void testDefaultSinkEmitsResultsAndReleasesWaits() throws Exception {
+        final String configJson = """
+                {
+                  "sources": [
+                    {
+                      "name": "create",
+                      "module": "create",
+                      "outputType": "AVRO",
+                      "parameters": {
+                        "type": "element",
+                        "elements": [
+                          { "id": "a", "longvalue": 1 },
+                          { "id": "b", "longvalue": 2 },
+                          { "id": "c", "longvalue": 3 }
+                        ]
+                      },
+                      "schema": {
+                        "fields": [
+                          { "name": "id", "type": "string" },
+                          { "name": "longvalue", "type": "int64" }
+                        ]
+                      }
+                    }
+                  ],
+                  "sinks": [
+                    {
+                      "name": "bigtableSink",
+                      "module": "bigtable",
+                      "inputs": ["create"],
+                      "parameters": {
+                        "projectId": "%s",
+                        "instanceId": "%s",
+                        "tableId": "WaitsTest",
+                        "rowKey": "${id}",
+                        "columns": [
+                          {
+                            "family": "f",
+                            "qualifiers": [
+                              { "name": "id" },
+                              { "name": "longvalue" }
+                            ]
+                          }
+                        ],
+                        "emulatorHost": "%s"
+                      }
+                    }
+                  ],
+                  "actions": [
+                    {
+                      "name": "after",
+                      "module": "mock",
+                      "waits": ["bigtableSink"],
+                      "parameters": { "message": "written" }
+                    }
+                  ]
+                }
+                """.formatted(PROJECT, INSTANCE, emulator.getEmulatorEndpoint());
+
+        final TestPipeline writePipeline = createPipeline(false);
+        final Map<String, MCollection> outputs = MPipeline.apply(writePipeline, Config.load(configJson));
+
+        PAssert.that(outputs.get("bigtableSink").getCollection()).satisfies(results -> {
+            long rowsWritten = 0;
+            for(final MElement result : results) {
+                rowsWritten += result.getAsLong("rowsWritten");
+            }
+            Assertions.assertEquals(3L, rowsWritten);
+            return null;
+        });
+        PAssert.that(outputs.get("after").getCollection()).satisfies(envelopes -> {
+            int count = 0;
+            for(final MElement envelope : envelopes) {
+                Assertions.assertEquals("written", envelope.getPrimitiveValue("payload"));
+                count++;
+            }
+            Assertions.assertEquals(1, count);
+            return null;
+        });
+
+        writePipeline.run().waitUntilFinish();
     }
 
     /**

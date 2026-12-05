@@ -166,6 +166,108 @@ public class FirestoreIT {
         readPipeline.run().waitUntilFinish();
     }
 
+    /**
+     * With failFast false the writes go through Beam's dead letter queue. The sink's output then
+     * holds no record (only failed writes are reported, and they go to the error handler), but a
+     * step waiting on it is assembled and fires once the documents are written.
+     */
+    @Test
+    public void testDeadLetterPathReleasesWaits() throws Exception {
+        final String sinkConfigJson = """
+                {
+                  "sources": [
+                    {
+                      "name": "create",
+                      "module": "create",
+                      "outputType": "AVRO",
+                      "parameters": {
+                        "type": "element",
+                        "elements": [
+                          { "id": "a", "longvalue": 1 },
+                          { "id": "b", "longvalue": 2 },
+                          { "id": "c", "longvalue": 3 }
+                        ]
+                      },
+                      "schema": {
+                        "fields": [
+                          { "name": "id", "type": "string" },
+                          { "name": "longvalue", "type": "int64" }
+                        ]
+                      }
+                    }
+                  ],
+                  "sinks": [
+                    {
+                      "name": "firestoreSink",
+                      "module": "firestore",
+                      "inputs": ["create"],
+                      "failFast": false,
+                      "parameters": {
+                        "projectId": "%s",
+                        "collection": "DeadLetterPath",
+                        "nameFields": ["id"]
+                      }
+                    }
+                  ],
+                  "actions": [
+                    {
+                      "name": "after",
+                      "module": "mock",
+                      "waits": ["firestoreSink"],
+                      "parameters": { "message": "written" }
+                    }
+                  ]
+                }
+                """.formatted(PROJECT);
+
+        final TestPipeline writePipeline = createPipeline(false);
+        final Map<String, MCollection> writeOutputs = MPipeline.apply(writePipeline, Config.load(sinkConfigJson));
+        PAssert.that(writeOutputs.get("firestoreSink").getCollection()).empty();
+        PAssert.that(writeOutputs.get("after").getCollection()).satisfies(envelopes -> {
+            int count = 0;
+            for(final MElement envelope : envelopes) {
+                Assertions.assertEquals("written", envelope.getPrimitiveValue("payload"));
+                count++;
+            }
+            Assertions.assertEquals(1, count);
+            return null;
+        });
+        writePipeline.run().waitUntilFinish();
+
+        final String sourceConfigJson = """
+                {
+                  "sources": [
+                    {
+                      "name": "firestoreSource",
+                      "module": "firestore",
+                      "parameters": {
+                        "projectId": "%s",
+                        "collection": "DeadLetterPath"
+                      },
+                      "schema": {
+                        "fields": [
+                          { "name": "id", "type": "string" },
+                          { "name": "longvalue", "type": "int64" }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """.formatted(PROJECT);
+
+        final TestPipeline readPipeline = createPipeline(true);
+        final Map<String, MCollection> outputs = MPipeline.apply(readPipeline, Config.load(sourceConfigJson));
+        PAssert.that(outputs.get("firestoreSource").getCollection()).satisfies(docs -> {
+            int count = 0;
+            for(final MElement doc : docs) {
+                count++;
+            }
+            Assertions.assertEquals(3, count);
+            return null;
+        });
+        readPipeline.run().waitUntilFinish();
+    }
+
     @Test
     public void testQueryWithFilter() throws Exception {
         // pipeline 1: create source -> firestore sink into a dedicated collection

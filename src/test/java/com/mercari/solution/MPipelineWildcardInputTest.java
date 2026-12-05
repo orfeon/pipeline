@@ -2,6 +2,7 @@ package com.mercari.solution;
 
 import com.mercari.solution.config.Config;
 import com.mercari.solution.module.IllegalModuleException;
+import com.mercari.solution.module.MCollection;
 import org.apache.beam.sdk.testing.TestPipeline;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -12,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 /**
@@ -139,6 +141,112 @@ public class MPipelineWildcardInputTest {
         Assertions.assertEquals(2, countLines(fileB));
         Assertions.assertTrue(Files.readAllLines(fileB, StandardCharsets.UTF_8).stream()
                 .allMatch(l -> l.contains("\"category\":\"b\"")));
+    }
+
+    /**
+     * A fanned-out sink registers the results of all its instances under its own name, so a step
+     * can wait on it or consume its results. It used to register nothing, and such a step could
+     * not be assembled ("No input for modules: ...").
+     */
+    @Test
+    public void testFanOutSinkResultsAreRegisteredUnderTheSinkName() throws Exception {
+        final String dir = BASE_DIR + "/fanout-results";
+        cleanDir(dir);
+        final String configJson = """
+                {
+                %s,
+                  "sinks": [
+                    {
+                      "name": "storage",
+                      "module": "storage",
+                      "inputs": ["partition.*"],
+                      "parameters": {
+                        "output": "%s/${input.tag}/data",
+                        "format": "json",
+                        "suffix": ".json",
+                        "numShards": 1
+                      }
+                    }
+                  ],
+                  "actions": [
+                    {
+                      "name": "history",
+                      "module": "storage",
+                      "trigger": "collect",
+                      "inputs": ["storage"],
+                      "parameters": {
+                        "output": "%s/history.jsonl"
+                      }
+                    },
+                    {
+                      "name": "marker",
+                      "module": "storage",
+                      "waits": ["storage"],
+                      "parameters": {
+                        "output": "%s/_SUCCESS",
+                        "content": "done"
+                      }
+                    }
+                  ]
+                }
+                """.formatted(sourceAndPartitionJson(), dir, dir, dir);
+
+        final Config config = Config.load(configJson);
+        final Map<String, MCollection> outputs = MPipeline.apply(pipeline, config);
+        Assertions.assertTrue(outputs.containsKey("storage"), "outputs: " + outputs.keySet());
+        // the instances themselves stay unregistered: the sink is one step for the rest of the config
+        Assertions.assertFalse(outputs.containsKey("storage.a"), "outputs: " + outputs.keySet());
+        Assertions.assertFalse(outputs.containsKey("storage.b"), "outputs: " + outputs.keySet());
+        pipeline.run().waitUntilFinish();
+
+        // the action consuming the sink sees the files written by both instances
+        final List<String> history = Files.readAllLines(Path.of(dir, "history.jsonl"), StandardCharsets.UTF_8)
+                .stream()
+                .filter(l -> !l.isBlank())
+                .map(l -> l.replace("\\\\", "/"))
+                .toList();
+        Assertions.assertEquals(2, history.size(), "one written-file record per instance expected: " + history);
+        Assertions.assertTrue(history.stream().anyMatch(l -> l.contains("/a/data.json")), history.toString());
+        Assertions.assertTrue(history.stream().anyMatch(l -> l.contains("/b/data.json")), history.toString());
+
+        // the step that only waits on the sink ran as well
+        Assertions.assertEquals("done", Files.readString(Path.of(dir, "_SUCCESS"), StandardCharsets.UTF_8));
+    }
+
+    /**
+     * All or nothing: a fanned-out sink whose instances register no result registers none itself,
+     * so waiting on it is refused when the pipeline is assembled instead of being released early.
+     */
+    @Test
+    public void testFanOutSinkWithoutResultCannotBeWaitedOn() throws Exception {
+        final String configJson = """
+                {
+                %s,
+                  "sinks": [
+                    {
+                      "name": "debug",
+                      "module": "debug",
+                      "inputs": ["partition.*"],
+                      "parameters": {
+                        "logTemplate": "${input.tag}"
+                      }
+                    }
+                  ],
+                  "actions": [
+                    {
+                      "name": "after",
+                      "module": "mock",
+                      "waits": ["debug"],
+                      "parameters": { "message": "done" }
+                    }
+                  ]
+                }
+                """.formatted(sourceAndPartitionJson());
+
+        final Config config = Config.load(configJson);
+        final IllegalModuleException e = Assertions.assertThrows(
+                IllegalModuleException.class, () -> MPipeline.apply(pipeline, config));
+        Assertions.assertTrue(e.getMessage().contains("No input for modules: after"), e.getMessage());
     }
 
     @Test

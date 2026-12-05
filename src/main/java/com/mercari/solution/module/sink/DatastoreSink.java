@@ -14,7 +14,6 @@ import org.apache.beam.sdk.io.gcp.datastore.DatastoreV1;
 import org.apache.beam.sdk.transforms.DoFn;
 import org.apache.beam.sdk.transforms.ParDo;
 import org.apache.beam.sdk.values.PCollection;
-import org.apache.beam.sdk.values.PDone;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -98,8 +97,11 @@ public class DatastoreSink extends Sink {
             if(parameters.emulatorHost != null) {
                 delete = delete.withLocalhost(parameters.emulatorHost);
             }
-            final PDone done = entities.apply("DeleteEntity", delete);
-            return MCollectionTuple.done(done);
+            // withResults: the summary lets the step be the target of waits, as in write mode
+            final PCollection<MElement> output = entities
+                    .apply("DeleteEntity", delete.withResults())
+                    .apply("Format", ParDo.of(new SummaryWriteDoFn()));
+            return MCollectionTuple.of(output, createSummarySchema());
         } else {
             DatastoreV1.Write write;
             if(parameters.enableRampupThrottling) {

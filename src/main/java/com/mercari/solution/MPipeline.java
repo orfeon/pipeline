@@ -15,6 +15,9 @@ import org.apache.beam.sdk.PipelineResult;
 import org.apache.beam.sdk.coders.StringUtf8Coder;
 import org.apache.beam.sdk.options.*;
 import org.apache.beam.sdk.transforms.Create;
+import org.apache.beam.sdk.transforms.Flatten;
+import org.apache.beam.sdk.values.PCollection;
+import org.apache.beam.sdk.values.PCollectionList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -442,6 +445,12 @@ public class MPipeline {
      * Builds one sink instance per input collection, resolving ${input.*} expressions in the
      * parameters against that collection's assembly-time context (name, tag and attributes such
      * as the source table name). Instances are named {@code <sinkName>.<tag>}.
+     *
+     * <p>The results of the instances are flattened and registered under the sink's own name, so
+     * that the fanned-out sink can be the target of {@code waits} (and of action {@code inputs})
+     * like any other sink. This is all or nothing: when an instance registers no result, or the
+     * instances' result schemas differ, the sink registers nothing — waiting on only some of the
+     * instances would release the waiter while the others are still writing.
      */
     private static MCollectionTuple applyFanOutSinks(
             final Pipeline pipeline,
@@ -460,6 +469,9 @@ public class MPipeline {
                 .filter(tag -> Collections.frequency(new ArrayList<>(tags.values()), tag) > 1)
                 .collect(Collectors.toSet());
 
+        final List<PCollection<MElement>> results = new ArrayList<>();
+        Schema resultSchema = null;
+        String noResultReason = null;
         for(final MCollection input : inputs) {
             final String tag = tags.get(input.getName());
             final String suffix = duplicatedTags.contains(tag) ? input.getName() : tag;
@@ -471,13 +483,41 @@ public class MPipeline {
 
             final SinkConfig childConfig = copySinkConfigForInput(sinkConfig, input.getName(), childName, context);
             final Sink sink = Sink.create(childConfig, pipeline.getOptions(), waits, errorHandler);
-            MCollectionTuple
+            final MCollectionTuple output = MCollectionTuple
                     .mergeCollection(List.of(input))
                     .apply(childName, sink);
             LOG.info("sink module: {} fanned out to: {} for input: {}", sinkConfig.getName(), childName, input.getName());
+
+            if(noResultReason != null) {
+                continue;
+            }
+            if(!output.has(DEFAULT_OUTPUT_TAG)) {
+                noResultReason = "instance " + childName + " registers no result";
+            } else if(output.getSchema(DEFAULT_OUTPUT_TAG) == null) {
+                noResultReason = "the result of instance " + childName + " has no schema";
+            } else if(resultSchema != null
+                    && !resultSchema.toJsonObject().equals(output.getSchema(DEFAULT_OUTPUT_TAG).toJsonObject())) {
+                noResultReason = "the result schema of instance " + childName + " differs from the other instances'";
+            } else {
+                resultSchema = output.getSchema(DEFAULT_OUTPUT_TAG);
+                results.add(output.get(DEFAULT_OUTPUT_TAG));
+            }
         }
-        return MCollectionTuple.empty(pipeline);
+
+        if(noResultReason != null || results.isEmpty()) {
+            if(noResultReason != null) {
+                LOG.info("sink module: {} registers no result, so it cannot be waited on: {}", sinkConfig.getName(), noResultReason);
+            }
+            return MCollectionTuple.empty(pipeline);
+        }
+        final PCollection<MElement> result = results.size() == 1
+                ? results.getFirst()
+                : PCollectionList.of(results).apply(sinkConfig.getName(), Flatten.pCollections());
+        return MCollectionTuple.of(result, resultSchema);
     }
+
+    // the tag a module's main output is registered under (it becomes the module's own name)
+    private static final String DEFAULT_OUTPUT_TAG = "";
 
     // The tag is the wildcard-matched part of the collection name ("Users" for "db.Users" via
     // "db.*"); inputs listed explicitly keep their full name.

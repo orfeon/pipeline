@@ -38,7 +38,7 @@ The row key is generated from a FreeMarker template expression. Column families 
 | timestampType          | optional | Enum           | Default cell timestamp type. One of `server`, `event`, `current`, `field`, `fixed`, `zero`. Applied as the default for all columns/qualifiers that do not specify their own. Default: `server`. See [TimestampType](#timestamptype).              |
 | timestampField         | optional | String         | Field name to use as the cell timestamp when `timestampType` is `field`. Applied as the default for all columns/qualifiers.                                                                                                                     |
 | timestampValue         | optional | String         | Fixed timestamp value string when `timestampType` is `fixed`. Applied as the default for all columns/qualifiers.                                                                                                                                |
-| withWriteResults       | optional | Boolean        | If `true`, the module outputs write result records instead of `PDone`. Default: `false`. See [Output schema](#output-schema).                                                                                                                   |
+| withWriteResults       | optional | Boolean        | Kept for compatibility: the module outputs its write result records whatever the value. See [Output schema](#output-schema). |
 | appProfileId           | optional | String         | Bigtable app profile ID.                                                                                                                                                                                                                        |
 | flowControl            | optional | Boolean        | If `true`, enables client-side flow control. Default: `false`.                                                                                                                                                                                  |
 | maxBytesPerBatch       | optional | Long           | Maximum bytes per write batch. Must be greater than zero.                                                                                                                                                                                       |
@@ -155,7 +155,7 @@ ${utils.datetime.formatTimestamp(context.timestamp, 'yyyyMMddHHmmss', 'Asia/Toky
 
 ## Output schema
 
-When `withWriteResults` is `true`, the module outputs write result records:
+The module outputs write result records, one per written batch:
 
 | field       | type      | description                            |
 |-------------|-----------|----------------------------------------|
@@ -163,7 +163,8 @@ When `withWriteResults` is `true`, the module outputs write result records:
 | timestamp   | TIMESTAMP | Current time when the result was emitted. |
 | eventtime   | TIMESTAMP | Event timestamp of the write result.   |
 
-When `withWriteResults` is `false` (default), no output is produced (returns `PDone`).
+The results are output whatever `withWriteResults` says, so another step can always name this sink in its
+`waits` (it starts once the writes are complete) or, for an action, in its `inputs`.
 
 ## Examples
 
@@ -380,7 +381,7 @@ sinks:
 
 ### Example 8: Write with results output
 
-Enable write result output for monitoring write throughput.
+Send the write results to another sink for monitoring write throughput.
 
 ```yaml
 sinks:
@@ -393,7 +394,6 @@ sinks:
       instanceId: myinstance
       tableId: mytable
       rowKey: "${id}"
-      withWriteResults: true
       columns:
         - family: d
           qualifiers:

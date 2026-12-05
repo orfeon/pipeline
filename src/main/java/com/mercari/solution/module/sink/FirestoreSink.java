@@ -204,17 +204,33 @@ public class FirestoreSink extends Sink {
                     .apply("Format", ParDo.of(new SummaryDoFn()));
             return MCollectionTuple.of(output, createSummarySchema());
         } else {
-            final PCollection<BadRecord> badRecords = writes
+            final PCollection<FirestoreV1.WriteFailure> failures = writes
                     .apply("WriteDocument", FirestoreIO.v1().write()
                             .batchWrite()
                             .withRpcQosOptions(parameters.getRpcQos().create())
                             .setProjectId(parameters.projectId)
                             .setDatabaseId(parameters.databaseId)
                             .withDeadLetterQueue()
-                            .build())
+                            .build());
+            final PCollection<BadRecord> badRecords = failures
                     .apply("Format", ParDo.of(new FailureDoFn()));
             errorHandler.addError(badRecords);
-            return MCollectionTuple.empty(inputs.getPipeline());
+            // With the dead letter queue Beam reports the failed writes only: there is no success
+            // summary to forward. This output never holds a record, but it is complete only once the
+            // writes are, which is what lets the step be the target of waits as in the fail-fast path.
+            final PCollection<MElement> output = failures
+                    .apply("Completion", ParDo.of(new CompletionDoFn()));
+            return MCollectionTuple.of(output, createSummarySchema());
+        }
+
+    }
+
+    /** Emits nothing: its output is a completion signal for the writes that produced its input. */
+    private static class CompletionDoFn extends DoFn<FirestoreV1.WriteFailure, MElement> {
+
+        @ProcessElement
+        public void processElement(ProcessContext c) {
+            // no record: the failed writes go to the error handler
         }
 
     }

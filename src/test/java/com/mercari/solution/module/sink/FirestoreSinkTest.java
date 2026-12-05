@@ -7,6 +7,7 @@ import com.google.rpc.Code;
 import com.google.rpc.Status;
 import com.mercari.solution.MPipeline;
 import com.mercari.solution.config.Config;
+import com.mercari.solution.module.MCollection;
 import org.apache.beam.sdk.coders.SerializableCoder;
 import org.apache.beam.sdk.io.gcp.firestore.FirestoreV1;
 import org.apache.beam.sdk.testing.PAssert;
@@ -17,6 +18,8 @@ import org.apache.beam.sdk.transforms.errorhandling.BadRecord;
 import org.apache.beam.sdk.values.PCollection;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import java.util.Map;
 
 /**
  * Unit test for the firestore sink dead-letter path ({@code failFast: false}).
@@ -65,6 +68,65 @@ public class FirestoreSinkTest {
                 """;
         final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
         MPipeline.apply(pipeline, Config.load(configJson));
+    }
+
+    /**
+     * With failFast false the writes go through Beam's dead letter queue, which reports failed
+     * writes only. The sink still registers an output (it never holds a record, and is complete
+     * once the writes are), so a step can wait on it. It used to register nothing, and the waiting
+     * step could not be assembled ("No input for modules: after").
+     */
+    @Test
+    public void testDeadLetterPathCanBeWaitedOn() throws Exception {
+        for(final String failFast : new String[]{"false", "true"}) {
+            final String configJson = """
+                    {
+                      "sources": [
+                        {
+                          "name": "create",
+                          "module": "create",
+                          "parameters": {
+                            "type": "element",
+                            "elements": [ { "id": "a" } ]
+                          },
+                          "schema": {
+                            "fields": [ { "name": "id", "type": "string" } ]
+                          }
+                        }
+                      ],
+                      "sinks": [
+                        {
+                          "name": "firestoreSink",
+                          "module": "firestore",
+                          "inputs": ["create"],
+                          "failFast": %s,
+                          "parameters": {
+                            "projectId": "myproject",
+                            "collection": "MyCollection",
+                            "nameFields": ["id"]
+                          }
+                        }
+                      ],
+                      "actions": [
+                        {
+                          "name": "after",
+                          "module": "mock",
+                          "waits": ["firestoreSink"],
+                          "parameters": { "message": "done" }
+                        }
+                      ]
+                    }
+                    """.formatted(failFast);
+            final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+            final Map<String, MCollection> outputs = MPipeline.apply(pipeline, Config.load(configJson));
+
+            Assertions.assertTrue(outputs.containsKey("after"), "failFast " + failFast + ", outputs: " + outputs.keySet());
+            final MCollection result = outputs.get("firestoreSink");
+            Assertions.assertNotNull(result, "failFast " + failFast + ", outputs: " + outputs.keySet());
+            // the same schema on both paths: what a waiting or consuming step sees does not depend on failFast
+            Assertions.assertTrue(result.getSchema().hasField("numWrites"));
+            Assertions.assertTrue(result.getSchema().hasField("numBytes"));
+        }
     }
 
     @Test
