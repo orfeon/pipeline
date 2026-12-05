@@ -63,16 +63,17 @@ ${_DateTimeUtil.formatTimestamp(timestampField, 'yyyyMMddHHmmss', 'Asia/Tokyo')}
 ${_DateTimeUtil.formatTimestamp(_EVENTTIME, 'yyyyMMddHHmmss')}
 ```
 
-## Output schema (write mode)
+## Output schema
 
-When `delete` is `false`, the module outputs a write summary after completion:
+The module outputs a summary of each committed batch, in write mode and in delete mode alike:
 
 | field     | type  | description                              |
 |-----------|-------|------------------------------------------|
-| numWrites | INT32 | Number of entities written.              |
+| numWrites | INT32 | Number of entities written (deleted, when `delete` is `true`). |
 | numBytes  | INT64 | Total bytes written.                     |
 
-When `delete` is `true`, no output is produced (returns `PDone`).
+Another step can name this sink in its `waits` (it starts once the writes or deletes are complete) or, for
+an action, in its `inputs`.
 
 ## Examples
 

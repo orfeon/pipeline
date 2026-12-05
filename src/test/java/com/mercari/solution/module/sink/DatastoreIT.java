@@ -247,12 +247,39 @@ public class DatastoreIT {
                         "emulatorHost": "%s"
                       }
                     }
+                  ],
+                  "actions": [
+                    {
+                      "name": "after",
+                      "module": "mock",
+                      "waits": ["datastoreSink"],
+                      "parameters": { "message": "deleted" }
+                    }
                   ]
                 }
                 """.formatted(PROJECT, emulator.getEmulatorEndpoint());
 
+        // delete mode emits the same summary as write mode, so the step waiting on it is assembled
+        // and fires once the entity is deleted
         final TestPipeline deletePipeline = createPipeline(false);
-        MPipeline.apply(deletePipeline, Config.load(deleteConfigJson));
+        final Map<String, MCollection> deleteOutputs = MPipeline.apply(deletePipeline, Config.load(deleteConfigJson));
+        PAssert.that(deleteOutputs.get("datastoreSink").getCollection()).satisfies(summaries -> {
+            long numWrites = 0;
+            for(final MElement summary : summaries) {
+                numWrites += summary.getAsLong("numWrites");
+            }
+            Assertions.assertEquals(1L, numWrites);
+            return null;
+        });
+        PAssert.that(deleteOutputs.get("after").getCollection()).satisfies(envelopes -> {
+            int count = 0;
+            for(final MElement envelope : envelopes) {
+                Assertions.assertEquals("deleted", envelope.getPrimitiveValue("payload"));
+                count++;
+            }
+            Assertions.assertEquals(1, count);
+            return null;
+        });
         deletePipeline.run().waitUntilFinish();
 
         // pipeline 3: read back and verify only "a" and "c" remain

@@ -40,6 +40,11 @@ Two assembly-time extensions build on this loop (`resolveInputNames` / `applyFan
   `Sink.create`. Only `${input.…}` expressions are consumed (`TemplateUtil.executeInputTemplate`); all other
   `${...}` text survives for runtime templating. `MCollection`/`MCollectionTuple` carry the per-tag
   `attributes` map (e.g. `table` from the spanner source's all-tables mode) through `withSource`/merges.
+  The instances' default outputs (their write results) are flattened and registered under the sink's own
+  name, so the fanned-out sink is one step for `waits` / action `inputs`. All or nothing: if an instance
+  registers no result, or the results cannot be flattened (their schemas, window functions or triggers differ
+  — logged at WARN), nothing is registered — a partial union would release
+  a waiter while other instances are still writing.
 
 ### Failure fallback
 

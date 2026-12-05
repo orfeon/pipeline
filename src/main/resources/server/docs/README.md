@@ -141,6 +141,23 @@ The common settings of the sink module are as follows
 | inputs     | Array<String\> | required | Specify the name of the module from which you want to output data. source or transform name.                                |
 | sideInputs | Array<String\> | optional | Specify the name of the input when additional information is needed for writing.                                            |
 
+### Waiting on a sink (`waits`)
+
+A step can be named in `waits` (and, for an action, in `inputs`) only if it registers an output. A sink's
+output is its write result, so whether a sink can be waited on depends on the module:
+
+| sink                                                                                              | can be named in `waits`                                                                                                                                    |
+|---------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `bigtable` `datastore` `firestore` `spanner` `jdbc` `postgres` `storage` `files` `http` `grpc` `tasks` `localH2` | yes                                                                                                                                         |
+| `bigquery`                                                                                        | only when it outputs a result (`outputResult`): by default in batch with `FILE_LOADS` / `DEFAULT`, with `outputResult: true` for the Storage Write API methods; never with `STREAMING_INSERTS` in batch |
+| `pubsub` `auxia` `iceberg` `debug`                                                                | no                                                                                                                                                         |
+
+A sink fanned out over a wildcard input (see the next section) can be waited on when the module can and the
+results of its instances can be put together: the same result schema and the same window for every instance.
+
+Naming a sink that registers no output is refused when the pipeline is assembled, with the waiting steps as
+the subject of the message: `No input for modules: <names of the steps that wait>`.
+
 ## Wildcard inputs and the assembly-time `${input.*}` template
 
 A module that produces multiple named outputs (for example the `partition` transform, or the spanner source in all-tables mode) registers them as `<moduleName>.<tag>`. A downstream module can bind **all** of them at once with a wildcard input:
@@ -183,6 +200,18 @@ sinks:
 ```
 
 The expressions are FreeMarker templates, so builtins work (`${input.table?lower_case}`). Every other `${...}` expression — `${date}` above — is left untouched and keeps its usual runtime (per-element) meaning; only the `input` namespace is consumed at launch. Without a wildcard input, `${input.*}` is not treated specially at all, so existing configs are unaffected.
+
+The results of the instances are registered together under the sink's own name (`export` above, not
+`export.Users`): a step that names the sink in its `waits` starts once **every** instance has finished, and an
+action that names it in its `inputs` receives the result records of all of them. The instances themselves
+cannot be referenced. A sink module that registers no result (see [Waiting on a sink](#waiting-on-a-sink-waits))
+registers none when fanned out either.
+
+Neither does a fanned-out sink whose instances' results cannot be put together. Their result schemas differ
+— for example the `bigquery` sink with a Storage Write API method and `outputResult: true`, whose result has
+the schema of each input — or their inputs are windowed or triggered differently. The instances still write;
+a warning is logged when the pipeline is assembled, and a step that names the sink in its `waits` is refused
+as above.
 
 Template phases at a glance:
 

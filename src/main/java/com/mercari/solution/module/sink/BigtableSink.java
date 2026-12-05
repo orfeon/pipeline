@@ -13,6 +13,7 @@ import org.apache.beam.sdk.io.gcp.bigtable.BigtableIO;
 import org.apache.beam.sdk.io.gcp.bigtable.BigtableWriteResult;
 import org.apache.beam.sdk.transforms.DoFn;
 import org.apache.beam.sdk.transforms.GroupByKey;
+import org.apache.beam.sdk.transforms.PTransform;
 import org.apache.beam.sdk.transforms.ParDo;
 import org.apache.beam.sdk.transforms.errorhandling.BadRecord;
 import org.apache.beam.sdk.values.*;
@@ -204,17 +205,37 @@ public class BigtableSink extends Sink {
 
         errorHandler.addError(mutationTuple.get(failuresTag));
 
-        if(parameters.withWriteResults) {
-            final PCollection<MElement> writeResults = mutation
-                    .apply("WriteWithResult", write.withWriteResults())
-                    .apply("FormatResult", ParDo.of(new ResultDoFn()));
-            return MCollectionTuple
-                    .of(writeResults, ResultDoFn.outputSchema());
-        } else {
-            final PDone done = mutation
-                    .apply("Write", write);
-            return MCollectionTuple.done(done);
+        // The results are always emitted, so that the step can be the target of waits whatever
+        // withWriteResults says. It costs nothing: BigtableIO.Write is withWriteResults() with the
+        // results dropped. The parameter only selects the step names, which stay what they were
+        // for each value (a streaming job is updated by step name).
+        final PCollection<BigtableWriteResult> results = parameters.withWriteResults
+                ? mutation.apply("WriteWithResult", write.withWriteResults())
+                : mutation.apply("Write", new WriteKeepingResults(write));
+        final PCollection<MElement> writeResults = results
+                .apply("FormatResult", ParDo.of(new ResultDoFn()));
+        return MCollectionTuple
+                .of(writeResults, ResultDoFn.outputSchema());
+    }
+
+    /**
+     * BigtableIO.Write without the final step that drops the write results: the expansion, and so
+     * the names of the steps under it, are those of BigtableIO.Write itself.
+     */
+    private static class WriteKeepingResults
+            extends PTransform<PCollection<KV<ByteString, Iterable<Mutation>>>, PCollection<BigtableWriteResult>> {
+
+        private final BigtableIO.Write write;
+
+        WriteKeepingResults(final BigtableIO.Write write) {
+            this.write = write;
         }
+
+        @Override
+        public PCollection<BigtableWriteResult> expand(final PCollection<KV<ByteString, Iterable<Mutation>>> input) {
+            return input.apply(write.withWriteResults());
+        }
+
     }
 
     private static BigtableIO.Write createWrite(
