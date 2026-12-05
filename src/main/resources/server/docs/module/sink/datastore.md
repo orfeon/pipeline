@@ -34,7 +34,7 @@ The entity key can be generated from one or more input fields, a FreeMarker temp
 | separator              | optional | String         | Separator string for joining multiple `keyFields` values. Default: `#`.                                                                                                                                                           |
 | delete                 | optional | Boolean        | If `true`, deletes entities instead of writing them. The entity key must be determinable via `keyFields`, `keyTemplate`, or a `__key__` field in the input schema. Default: `false`.                                               |
 | excludeFromIndexFields | optional | Array<String\> | Field names to exclude from Datastore indexing. Use this for fields that do not need to be queried and would otherwise consume index storage.                                                                                      |
-| enableRampupThrottling | optional | Boolean        | If `true`, enables [ramp-up throttling](https://cloud.google.com/datastore/docs/best-practices#ramping_up_traffic) to gradually increase the throughput of the writes (of the deletes, when `delete` is `true`). Default: `false`.                                                       |
+| enableRampupThrottling | optional | Boolean        | If `true`, enables [ramp-up throttling](https://cloud.google.com/datastore/docs/best-practices#ramping_up_traffic) to gradually increase the throughput of the writes (of the deletes, when `delete` is `true`). Default: `false`. Delete mode used to throttle whatever this parameter said: set it to `true` to keep that when deleting many entities. |
 
 ### Key generation behavior
 
@@ -173,7 +173,8 @@ sinks:
 
 ### Example 6: Delete entities
 
-Read entities from Datastore and delete them.
+Read entities from Datastore and delete them. Deletes are not throttled at start-up by default: for a large
+delete, add `enableRampupThrottling: true` (Example 7).
 
 ```yaml
 sources:
