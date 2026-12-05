@@ -29,6 +29,11 @@ public class MPipelineWildcardInputTest {
 
     // 3 records with category "a", 2 with category "b", partitioned into partition.a / partition.b
     private static String sourceAndPartitionJson() {
+        return sourceAndPartitionJson("");
+    }
+
+    // moreTransforms: further transform objects, each with a leading comma
+    private static String sourceAndPartitionJson(final String moreTransforms) {
         return """
                   "sources": [
                     {
@@ -74,9 +79,9 @@ public class MPipelineWildcardInputTest {
                           }
                         ]
                       }
-                    }
+                    }%s
                   ]
-                """;
+                """.formatted(moreTransforms);
     }
 
     private static void cleanDir(final String dir) throws IOException {
@@ -246,6 +251,83 @@ public class MPipelineWildcardInputTest {
         final Config config = Config.load(configJson);
         final IllegalModuleException e = Assertions.assertThrows(
                 IllegalModuleException.class, () -> MPipeline.apply(pipeline, config));
+        Assertions.assertTrue(e.getMessage().contains("No input for modules: after"), e.getMessage());
+    }
+
+    /**
+     * Instances whose results are windowed differently cannot be flattened: the sink then
+     * registers no result (all or nothing), instead of failing the assembly of a pipeline in
+     * which nothing waits on it.
+     */
+    @Test
+    public void testFanOutSinkOverDifferentWindowsRegistersNoResult() throws Exception {
+        final String dir = BASE_DIR + "/fanout-windows";
+        final String windowedPartition = """
+                ,
+                    {
+                      "name": "windowed",
+                      "module": "partition",
+                      "inputs": ["create"],
+                      "strategy": {
+                        "window": { "type": "fixed", "unit": "minute", "size": 1, "offset": 0 }
+                      },
+                      "parameters": {
+                        "exclusive": true,
+                        "partitions": [
+                          {
+                            "name": "a",
+                            "filter": [
+                              { "key": "category", "op": "in", "value": ["a"] }
+                            ]
+                          }
+                        ]
+                      }
+                    }""";
+        final String sinkJson = """
+                    {
+                      "name": "storage",
+                      "module": "storage",
+                      "inputs": ["partition.*", "windowed.*"],
+                      "parameters": {
+                        "output": "%s/${input.name}/data",
+                        "format": "json",
+                        "suffix": ".json",
+                        "numShards": 1
+                      }
+                    }""".formatted(dir);
+
+        // nothing waits on the sink: the pipeline is assembled as it was before results were registered
+        final Config config = Config.load("""
+                {
+                %s,
+                  "sinks": [
+                %s
+                  ]
+                }
+                """.formatted(sourceAndPartitionJson(windowedPartition), sinkJson));
+        final Map<String, MCollection> outputs = MPipeline.apply(pipeline, config);
+        Assertions.assertFalse(outputs.containsKey("storage"), "outputs: " + outputs.keySet());
+
+        // waiting on it is refused, as for a sink that registers no result
+        final Config waitingConfig = Config.load("""
+                {
+                %s,
+                  "sinks": [
+                %s
+                  ],
+                  "actions": [
+                    {
+                      "name": "after",
+                      "module": "mock",
+                      "waits": ["storage"],
+                      "parameters": { "message": "done" }
+                    }
+                  ]
+                }
+                """.formatted(sourceAndPartitionJson(windowedPartition), sinkJson));
+        final TestPipeline waitingPipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        final IllegalModuleException e = Assertions.assertThrows(
+                IllegalModuleException.class, () -> MPipeline.apply(waitingPipeline, waitingConfig));
         Assertions.assertTrue(e.getMessage().contains("No input for modules: after"), e.getMessage());
     }
 

@@ -101,7 +101,8 @@ its dead letter queue Beam reports the failed writes only. The output is still r
 above, and it is complete only once the writes are, so another step can name this sink in its `waits` in both
 cases.
 
-When `delete` is `true`, the write summary is also output.
+Delete mode (`delete: true`) follows the same rule, the deletes being counted as writes: a summary when
+`failFast` is `true`, no record when it is `false`.
 
 ## Examples
 

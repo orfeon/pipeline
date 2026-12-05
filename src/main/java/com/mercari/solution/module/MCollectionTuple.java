@@ -13,7 +13,8 @@ import java.util.stream.Collectors;
 
 public class MCollectionTuple implements PInput, POutput {
 
-    private static final String TAG_DEFAULT = "";
+    /** The tag a module's main output is registered under: it takes the module's own name. */
+    public static final String TAG_DEFAULT = "";
     //private static final String TAG_FAILURES = "failures";
 
     private final Pipeline pipeline;

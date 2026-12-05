@@ -18,6 +18,7 @@ import org.apache.beam.sdk.transforms.Create;
 import org.apache.beam.sdk.transforms.Flatten;
 import org.apache.beam.sdk.values.PCollection;
 import org.apache.beam.sdk.values.PCollectionList;
+import org.apache.beam.sdk.values.WindowingStrategy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -449,8 +450,9 @@ public class MPipeline {
      * <p>The results of the instances are flattened and registered under the sink's own name, so
      * that the fanned-out sink can be the target of {@code waits} (and of action {@code inputs})
      * like any other sink. This is all or nothing: when an instance registers no result, or the
-     * instances' result schemas differ, the sink registers nothing — waiting on only some of the
-     * instances would release the waiter while the others are still writing.
+     * instances' results cannot be flattened (their schemas, window functions or triggers differ),
+     * the sink registers nothing — waiting on only some of the instances would release the waiter
+     * while the others are still writing.
      */
     private static MCollectionTuple applyFanOutSinks(
             final Pipeline pipeline,
@@ -472,6 +474,8 @@ public class MPipeline {
         final List<PCollection<MElement>> results = new ArrayList<>();
         Schema resultSchema = null;
         String noResultReason = null;
+        // the instances do register results, which cannot be put together: worth a warning
+        boolean resultsDiffer = false;
         for(final MCollection input : inputs) {
             final String tag = tags.get(input.getName());
             final String suffix = duplicatedTags.contains(tag) ? input.getName() : tag;
@@ -491,21 +495,29 @@ public class MPipeline {
             if(noResultReason != null) {
                 continue;
             }
-            if(!output.has(DEFAULT_OUTPUT_TAG)) {
+            if(!output.has(MCollectionTuple.TAG_DEFAULT)) {
                 noResultReason = "instance " + childName + " registers no result";
-            } else if(output.getSchema(DEFAULT_OUTPUT_TAG) == null) {
+            } else if(output.getSchema(MCollectionTuple.TAG_DEFAULT) == null) {
                 noResultReason = "the result of instance " + childName + " has no schema";
             } else if(resultSchema != null
-                    && !resultSchema.toJsonObject().equals(output.getSchema(DEFAULT_OUTPUT_TAG).toJsonObject())) {
+                    && !resultSchema.toJsonObject().equals(output.getSchema(MCollectionTuple.TAG_DEFAULT).toJsonObject())) {
                 noResultReason = "the result schema of instance " + childName + " differs from the other instances'";
+                resultsDiffer = true;
+            } else if(!results.isEmpty()
+                    && !isFlattenable(results.getFirst(), output.get(MCollectionTuple.TAG_DEFAULT))) {
+                noResultReason = "the result of instance " + childName
+                        + " is windowed or triggered differently from the other instances'";
+                resultsDiffer = true;
             } else {
-                resultSchema = output.getSchema(DEFAULT_OUTPUT_TAG);
-                results.add(output.get(DEFAULT_OUTPUT_TAG));
+                resultSchema = output.getSchema(MCollectionTuple.TAG_DEFAULT);
+                results.add(output.get(MCollectionTuple.TAG_DEFAULT));
             }
         }
 
         if(noResultReason != null || results.isEmpty()) {
-            if(noResultReason != null) {
+            if(resultsDiffer) {
+                LOG.warn("sink module: {} registers no result, so it cannot be waited on: {}", sinkConfig.getName(), noResultReason);
+            } else if(noResultReason != null) {
                 LOG.info("sink module: {} registers no result, so it cannot be waited on: {}", sinkConfig.getName(), noResultReason);
             }
             return MCollectionTuple.empty(pipeline);
@@ -516,8 +528,14 @@ public class MPipeline {
         return MCollectionTuple.of(result, resultSchema);
     }
 
-    // the tag a module's main output is registered under (it becomes the module's own name)
-    private static final String DEFAULT_OUTPUT_TAG = "";
+    // What Flatten.pCollections() requires of its inputs, each against the first one: it throws
+    // on a window function or a trigger that is not compatible.
+    private static boolean isFlattenable(final PCollection<?> first, final PCollection<?> other) {
+        final WindowingStrategy<?, ?> strategy = first.getWindowingStrategy();
+        final WindowingStrategy<?, ?> otherStrategy = other.getWindowingStrategy();
+        return strategy.getWindowFn().isCompatible(otherStrategy.getWindowFn())
+                && strategy.getTrigger().isCompatible(otherStrategy.getTrigger());
+    }
 
     // The tag is the wildcard-matched part of the collection name ("Users" for "db.Users" via
     // "db.*"); inputs listed explicitly keep their full name.
