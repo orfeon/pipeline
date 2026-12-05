@@ -184,6 +184,9 @@ Two properties of BigQuery also need attention:
    The other sinks (`spanner`, `storage`, `files`, `jdbc`, `postgres`, `http`, `grpc`, `tasks`,
    `localH2`) always register a result, as does `bigquery` with batch load jobs and `outputResult`
    left at its default.
+
+   Phase 0 (§6, #315) gives a result to the `bigtable`, `datastore` and `firestore` paths and to
+   fanned-out sinks, which removes them from this list and makes condition 1 of §2.3 unnecessary.
 4. **No lock.** Nothing prevents two runs of the same config from being alive together. The pattern
    survives it; the work is done twice.
 5. **The `microBatch` checkpoint is not this.** The bigquery source declares and documents
@@ -404,9 +407,14 @@ feature is usable:
 
 - **First**: `bigtable` (always writing through `withWriteResults()`; the parameter stays for
   compatibility and no longer decides whether the step can be waited on), `firestore` with
-  `failFast: false`, and fanned-out sinks, which register the union of their instances' results.
-- **Decided sink by sink**: the writes that return only `PDone` (the `pubsub` and `auxia` publishes,
-  the `datastore` delete) have no result to forward and need another write path. For `bigquery`
+  `failFast: false` (Beam's dead letter queue reports the failed writes only, so the signal is a
+  collection derived from them that holds no record and is complete once the writes are),
+  `datastore` with `delete: true` (`DeleteEntity.withResults()` gives the same summary as write
+  mode), and fanned-out sinks, which register the union of their instances' results under the
+  sink's own name — all or nothing, since a partial union would release a waiter while other
+  instances are still writing.
+- **Decided sink by sink**: the writes that return only `PDone` (the `pubsub` and `auxia`
+  publishes) have no result to forward and need another write path. For `bigquery`
   with the Storage Write API the only result Beam offers is the written rows themselves, a per-row
   cost for what should be a signal — to be measured before it is made the default — and
   `STREAMING_INSERTS` in a batch pipeline has no result at all. `iceberg` and `debug` are side
@@ -487,7 +495,7 @@ resolved at load (§3.2, §4.2) nothing needs it.
 
 | phase | content |
 |---|---|
-| 0 | §4.1, first group: completion signal for bigtable, firestore and fanned-out sinks, with tests that `waits` resolves on each. The other paths of §2.4-3 are listed in the user docs as not usable in `waits` and decided sink by sink afterwards (bigquery with the Storage Write API after measuring). |
+| 0 | §4.1, first group: completion signal for bigtable, firestore, the datastore delete and fanned-out sinks, with tests that `waits` resolves on each. The other paths of §2.4-3 are listed in the user docs as not usable in `waits` and decided sink by sink afterwards (bigquery with the Storage Write API after measuring). Implemented in #315. |
 | 1 | §4.2 and §4.4 (including how the generation read at load reaches the action), then §4.3: the manual pattern becomes short and gets a literal lower bound. User docs for the pattern. |
 | 2 | `system.state` on Cloud Storage: load, `next` reading `from`, substitution, the commit step gated on `state.waits`, the list of steps it does not wait for, compare-and-set, run-id idempotence, dry run. |
 | 3 | The failure-record guard, the history objects, launch overrides, the range in the Pipeline Builder and the MCP launch response. |
