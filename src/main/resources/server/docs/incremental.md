@@ -113,8 +113,14 @@ None of these is checked for you.
   still commits.
 - **Who reads and who writes.** The object is read by the process that loads the config (on Dataflow the
   Flex Template launcher; the server, when the job is launched from it) and written by the workers. The
-  first needs `storage.objects.get` on the object, the workers `storage.objects.create` and, to replace an
-  existing object, `storage.objects.delete` (for example `roles/storage.objectUser` on the bucket).
+  first needs `storage.objects.get` and `storage.objects.list` (for example `roles/storage.objectViewer` on
+  the bucket): without the permission to list, Cloud Storage answers "forbidden" instead of "not found" for
+  an object that does not exist yet, and the first run fails instead of taking the default. The workers
+  need `storage.objects.create`, `storage.objects.delete` to replace an existing object, and
+  `storage.objects.get` and `storage.objects.list` to look at the object when the write is refused (for
+  example `roles/storage.objectUser` on the bucket).
+- **The bucket must exist.** A path whose bucket does not exist is an error when the config is loaded, not
+  a first run.
 - **Launched from the Pipeline Builder or the MCP server**, the config is loaded by the server: it reads the
   position and hands the job a config in which `from`, `fromGeneration` and `until` are already values. The
   job does not read the object again.
@@ -140,3 +146,7 @@ None of these is checked for you.
 - **The object holds one plain value** of at most 4096 bytes, without any of `$ # { } < ' " \`: it is read
   into the config text. Keep two values in two objects.
 - **Cloud Storage only**, for the read and for the conditional write.
+- **Not in an imported config.** `utils.storage` is read in the args of the config that is launched. A
+  config brought in by `system.imports` is loaded again by the job that runs it, so a read there would not
+  be the one the position of the run came from: it is an error. Declare the arg in the importing config:
+  its args are the imported config's too (`${args.from}` there).

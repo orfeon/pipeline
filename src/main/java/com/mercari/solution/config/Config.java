@@ -354,12 +354,17 @@ public class Config implements Serializable {
 
     /** @param env the environment {@code ${env.<NAME>}} reads in args values, instead of this process's own. */
     public static Config load(final String configParam, final String context, final Format format, final Map<String, String> args, final Map<String, String> env) throws IOException {
+        return load(configParam, context, format, args, env, false);
+    }
+
+    /** @param imported true for a config that {@code system.imports} of another brings in */
+    private static Config load(final String configParam, final String context, final Format format, final Map<String, String> args, final Map<String, String> env, final boolean imported) throws IOException {
         final String content = readContent(configParam);
         if(content == null) {
             // a subscription config resource with no message available yields an empty pipeline
             return empty();
         }
-        return parse(content, context, format, args, env);
+        return parse(content, context, format, args, env, imported);
     }
 
     /**
@@ -429,6 +434,10 @@ public class Config implements Serializable {
 
     /** @param env the environment {@code ${env.<NAME>}} reads in args values, instead of this process's own. */
     public static Config parse(final String configText, final String context, final Format format, final Map<String, String> templateArgs, final Map<String, String> env) {
+        return parse(configText, context, format, templateArgs, env, false);
+    }
+
+    private static Config parse(final String configText, final String context, final Format format, final Map<String, String> templateArgs, final Map<String, String> env, final boolean imported) {
         try {
             JsonObject jsonObject = convertConfigJson(configText, format);
 
@@ -439,7 +448,10 @@ public class Config implements Serializable {
             final String launchContent;
             try {
                 final JsonObject declared = jsonObject;
-                final ResolvedArgs resolved = resolveArgs(declared, templateArgs, env);
+                // An imported config is loaded again by the process that runs the launched config: what its
+                // args read from storage would not be the values this load froze, so they do not read it.
+                final ResolvedArgs resolved = resolveArgs(declared, templateArgs, env,
+                        imported ? ArgsStorage.refusedInImport() : new ArgsStorage());
                 moduleArgs = resolved.values();
                 envArgs = resolved.envArgs();
                 jsonObject = substituteArgs(declared, moduleArgs); // evaluated once: templated args (dates, uuids) stay consistent
@@ -501,7 +513,7 @@ public class Config implements Serializable {
             for(final Import i : config.getSystem().getImports()) {
                 for(final String path : i.getFiles()) {
                     final String configPath = (i.getBase() == null ? "" : i.getBase()) + path;
-                    final Config importConfig = load(configPath, config.system.context, format, i.args, env);
+                    final Config importConfig = load(configPath, config.system.context, format, i.args, env, true);
                     config.importsReadEnvironment = config.importsReadEnvironment || importConfig.readsEnvironment();
                     if(importConfig.getSources() != null) {
                         sources.addAll(importConfig.getSources()
@@ -796,6 +808,11 @@ public class Config implements Serializable {
      * {@code env}, it is offered to args values only.
      */
     static ResolvedArgs resolveArgs(final JsonObject configJson, final Map<String, String> paramsArgs, final Map<String, String> env) {
+        return resolveArgs(configJson, paramsArgs, env, new ArgsStorage());
+    }
+
+    /** @param storage what {@code utils.storage} is in the args values: one for the whole load */
+    private static ResolvedArgs resolveArgs(final JsonObject configJson, final Map<String, String> paramsArgs, final Map<String, String> env, final ArgsStorage storage) {
         final Map<String, String> args = declaredArgs(configJson);
 
         if(paramsArgs != null && !paramsArgs.isEmpty()) {
@@ -809,7 +826,7 @@ public class Config implements Serializable {
         }
 
         // one for the whole load: each object is read once, whichever args ask for it
-        final Map<String, Object> utils = TemplateUtil.utilsWith("storage", new ArgsStorage());
+        final Map<String, Object> utils = TemplateUtil.utilsWith("storage", storage);
         final Map<String,String> values = new LinkedHashMap<>();
         for(final Map.Entry<String,String> entry : args.entrySet()) {
             final String value;

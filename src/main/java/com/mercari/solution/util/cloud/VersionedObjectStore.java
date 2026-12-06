@@ -38,7 +38,8 @@ public interface VersionedObjectStore {
      *
      * @param bytes      the content; null when the object does not exist or is larger than the read allowed
      * @param generation the generation of that content, {@link #NOT_EXISTS} when the object does not exist
-     * @param size       the size of the object in bytes, 0 when it does not exist
+     * @param size       the size of the object in bytes, 0 when it does not exist; for an object larger than
+     *                   the read allowed it is a lower bound when the object is stored compressed
      */
     record Snapshot(byte[] bytes, long generation, long size) {
 
@@ -81,6 +82,25 @@ public interface VersionedObjectStore {
         return path != null && (path.startsWith(GCS_PREFIX) || path.startsWith(MEMORY_PREFIX));
     }
 
+    /**
+     * True when a store serves the path and the path names an object in it: {@code gs://bucket} and
+     * {@code gs://bucket/} name none. For what can be told about a path before anything is read or written.
+     */
+    static boolean namesObject(final String path) {
+        if(path == null) {
+            return false;
+        }
+        if(path.startsWith(MEMORY_PREFIX)) {
+            return path.length() > MEMORY_PREFIX.length();
+        }
+        if(!path.startsWith(GCS_PREFIX)) {
+            return false;
+        }
+        final String rest = path.substring(GCS_PREFIX.length());
+        final int slash = rest.indexOf('/');
+        return slash > 0 && slash < rest.length() - 1;
+    }
+
     /** The store of the path. Throws IllegalArgumentException for a path no store serves. */
     static VersionedObjectStore of(final String path) {
         if(path != null && path.startsWith(MEMORY_PREFIX)) {
@@ -118,6 +138,7 @@ public interface VersionedObjectStore {
                     object = storage.objects().get(paths[0], paths[1]).execute();
                 } catch (final HttpResponseException e) {
                     if(e.getStatusCode() == 404) {
+                        requireBucket(paths[0]);
                         return new Snapshot(null, NOT_EXISTS, 0L);
                     }
                     throw e;
@@ -131,12 +152,35 @@ public interface VersionedObjectStore {
                         .get(paths[0], paths[1])
                         .setGeneration(generation)
                         .executeMediaAsInputStream()) {
-                    return new Snapshot(ByteStreams.toByteArray(is), generation, size);
+                    // The size is the stored one. An object stored with Content-Encoding: gzip is decompressed
+                    // on the way and can be far larger, so the limit is held on what is actually read.
+                    final byte[] bytes = ByteStreams.toByteArray(ByteStreams.limit(is, maxBytes + 1L));
+                    if(bytes.length > maxBytes) {
+                        return new Snapshot(null, generation, Math.max(size, bytes.length));
+                    }
+                    return new Snapshot(bytes, generation, size);
                 } catch (final HttpResponseException e) {
                     if(e.getStatusCode() != 404 || attempt >= READ_ATTEMPTS) {
                         throw e;
                     }
                 }
+            }
+        }
+
+        /**
+         * Cloud Storage answers 404 for an object that does not exist and for a bucket that does not. Only
+         * the first is "nothing was written yet": a mistyped bucket must not read as a first run. Listing
+         * the bucket tells them apart with the permission the 404 already implies (without
+         * storage.objects.list a missing object is answered 403, not 404).
+         */
+        private void requireBucket(final String bucket) throws IOException {
+            try {
+                storage.objects().list(bucket).setMaxResults(1L).setFields("kind").execute();
+            } catch (final HttpResponseException e) {
+                if(e.getStatusCode() == 404) {
+                    throw new IOException("bucket " + bucket + " does not exist");
+                }
+                // no answer about the bucket (the listing itself is refused): the object is what was not found
             }
         }
 

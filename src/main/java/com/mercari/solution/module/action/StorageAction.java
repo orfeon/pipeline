@@ -69,10 +69,15 @@ public class StorageAction implements ActionService {
             }
             if(this.ifGenerationMatch != null) {
                 // what can be told before the templates are rendered
-                if(this.output != null && !TemplateUtil.isTemplateText(this.output)
-                        && !VersionedObjectStore.supports(this.output)) {
-                    errorMessages.add("action module[" + name + "].parameters.ifGenerationMatch is supported for"
-                            + " Cloud Storage only (gs://bucket/object), not for output: " + this.output);
+                if(this.output != null && !TemplateUtil.isTemplateText(this.output)) {
+                    if(!VersionedObjectStore.supports(this.output)) {
+                        errorMessages.add("action module[" + name + "].parameters.ifGenerationMatch is supported for"
+                                + " Cloud Storage only (gs://bucket/object), not for output: " + this.output);
+                    } else if(!VersionedObjectStore.namesObject(this.output)) {
+                        // told here, not when the action fires: by then every sink has written
+                        errorMessages.add("action module[" + name + "].parameters.output must name an object"
+                                + " (gs://bucket/object): " + this.output);
+                    }
                 }
                 if(!TemplateUtil.isTemplateText(this.ifGenerationMatch) && parseGeneration(this.ifGenerationMatch) == null) {
                     errorMessages.add("action module[" + name + "].parameters.ifGenerationMatch must be a generation"
@@ -144,6 +149,10 @@ public class StorageAction implements ActionService {
         if(!VersionedObjectStore.supports(path)) {
             throw new NonRetryableException("action module[" + name + "].parameters.ifGenerationMatch is supported"
                     + " for Cloud Storage only (gs://bucket/object), not for output: " + path);
+        }
+        if(!VersionedObjectStore.namesObject(path)) {
+            throw new NonRetryableException("action module[" + name + "].parameters.output must name an object"
+                    + " (gs://bucket/object): " + path);
         }
         final VersionedObjectStore store = VersionedObjectStore.of(path);
         try {

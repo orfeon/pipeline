@@ -7,7 +7,7 @@ import { $id, on, show, hide, showModal, hideModal, getJson, setStatus, dumpYaml
 import { loadMonaco, setEditorValue, getEditorValue, ensureSchema, getCachedSchema,
          applyYamlSchemas, buildSchemaHelpTooltip } from './monaco.js';
 import { getNodeData, updateNodeData, isNodeNameTaken, removeNode,
-         NODE_CONFIG_PROPS, extractExtraProps } from './canvas.js';
+         NODE_CONFIG_PROPS, RESERVED_WAITS, extractExtraProps } from './canvas.js';
 import { getConfig, getValidationErrors,
          getSystem, setSystem, getOptions, setOptions } from './workspace.js';
 import { showResult, runPipelineWithLaunch } from './result.js';
@@ -53,6 +53,10 @@ export function openModuleConfig(nodeId) {
     Object.keys(data.extra || {}).forEach(function(key) {
         configObj[key] = data.extra[key];
     });
+    // a wait on a set of modules (`sinks.*`) has no connection on the canvas: it is seen and edited here
+    if (Array.isArray(data.reservedWaits) && data.reservedWaits.length > 0) {
+        configObj.waits = data.reservedWaits.slice();
+    }
 
     // Set YAML editor content (applied in the shown.bs.modal handler)
     pending.moduleYaml = dumpYaml(configObj);
@@ -102,7 +106,8 @@ function saveModuleConfig() {
     data.name = name;
     data.parameters = parsed.parameters || data.parameters || {};
 
-    // Update additional properties from parsed YAML (waits/sideInputs are managed via canvas connections)
+    // Update additional properties from parsed YAML (waits on a module and sideInputs are managed via
+    // canvas connections)
     NODE_CONFIG_PROPS.forEach(function(prop) {
         if (parsed[prop] !== undefined) {
             data[prop] = parsed[prop];
@@ -113,10 +118,26 @@ function saveModuleConfig() {
     // anything else typed here is a field the canvas does not model: keep it
     data.extra = extractExtraProps(parsed);
 
+    // of the waits typed here the reserved names (`sinks.*`) are kept, the others are connections to draw
+    const typedWaits = Array.isArray(parsed.waits) ? parsed.waits : [];
+    const reservedWaits = typedWaits.filter(function(waitName) {
+        return RESERVED_WAITS.indexOf(waitName) >= 0;
+    });
+    const otherWaits = typedWaits.filter(function(waitName) {
+        return RESERVED_WAITS.indexOf(waitName) < 0;
+    });
+    if (reservedWaits.length > 0) {
+        data.reservedWaits = reservedWaits;
+    } else {
+        delete data.reservedWaits;
+    }
+
     updateNodeData(currentEditingNodeId, data);
 
     hideModal('moduleConfigModal');
-    setStatus('Module "' + name + '" updated');
+    setStatus('Module "' + name + '" updated' + (otherWaits.length > 0
+        ? ' (waits not set for ' + otherWaits.join(', ') + ': draw a wait on a module as a connection)'
+        : ''));
 }
 
 function deleteModule() {

@@ -67,6 +67,14 @@ public class VersionedObjectStoreIT {
         Assertions.assertNull(snapshot.bytes());
     }
 
+    /** A bucket that does not exist is not "no object yet": a mistyped path must not read as a first run. */
+    @Test
+    public void testBucketThatDoesNotExist() {
+        final java.io.IOException e = Assertions.assertThrows(java.io.IOException.class,
+                () -> store.read("gs://no-such-bucket/missing.txt", 4096));
+        Assertions.assertTrue(e.getMessage().contains("bucket no-such-bucket does not exist"), e.getMessage());
+    }
+
     @Test
     public void testReadReturnsTheContentWithItsGeneration() throws Exception {
         final String path = "gs://" + BUCKET + "/read/position.txt";

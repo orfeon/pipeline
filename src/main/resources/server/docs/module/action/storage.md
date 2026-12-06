@@ -47,7 +47,13 @@ When the object is at another generation:
 - otherwise nothing is written and the firing fails without being retried: another writer changed the
   object after that generation was read.
 
-The condition is supported for `gs://` paths only. On success the payload carries the new generation.
+The condition is supported for `gs://bucket/object` paths only. On success the payload carries the new
+generation.
+
+Besides the permissions to write (`storage.objects.create`, and `storage.objects.delete` to replace an
+object), the workers need `storage.objects.get` and `storage.objects.list`: a refused write is followed by a
+read of the object, to tell "already written" from a conflict (for example `roles/storage.objectUser` on the
+bucket).
 
 ## Output
 

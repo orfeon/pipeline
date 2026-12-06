@@ -83,7 +83,9 @@ Three deliberate boundaries:
   canvas edit never drops what was written in the Config view; the module config modal
   shows them inline.
   A `waits` name that stands for a set of modules (`sinks.*`, `RESERVED_WAITS`) has no connection to
-  draw: it is kept in node data as `reservedWaits` and written back the same way.
+  draw: it is kept in node data as `reservedWaits` and written back the same way. The module config
+  modal is where it is seen and edited: it shows those names as `waits` and takes them back on save
+  (a wait on a module typed there is not kept — that one is a connection).
   Replacing the node-editor library should touch this file only.
 - **canvas → UI callbacks are injected.** `initDrawflow({ onEditNode, onShowSchema,
   onShowRecords })` receives the modal-opening functions from `main.js`, so

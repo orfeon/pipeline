@@ -148,6 +148,21 @@ public class StorageActionTest {
         Assertions.assertFalse(Files.exists(Path.of("target/storage-action-test/templated.txt")));
     }
 
+    /** A path without an object name is said at assembly: when the action fires, every sink has written. */
+    @Test
+    public void testConditionNeedsAnObjectPath() {
+        for(final String output : new String[] {"gs://example-bucket", "gs://example-bucket/", "memory://"}) {
+            final IllegalModuleException e = Assertions.assertThrows(IllegalModuleException.class,
+                    () -> action(output, "x", "0"), output);
+            Assertions.assertTrue(e.getMessage().contains("output must name an object"), e.getMessage());
+        }
+
+        // a templated path is only known when the action fires
+        final StorageAction templated = action("${'gs://example-bucket'}", "x", "0");
+        final NonRetryableException e = Assertions.assertThrows(NonRetryableException.class, () -> templated.execute(List.of()));
+        Assertions.assertTrue(e.getMessage().contains("output must name an object"), e.getMessage());
+    }
+
     @Test
     public void testGenerationMustBeANonNegativeInteger() {
         for(final String generation : new String[] {"", "abc", "-1", "1.5"}) {

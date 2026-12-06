@@ -52,6 +52,29 @@ public final class ArgsStorage {
 
     private final Map<String, VersionedObjectStore.Snapshot> snapshots = new LinkedHashMap<>();
 
+    /** Why this instance reads nothing, null when it reads. */
+    private final String refusal;
+
+    public ArgsStorage() {
+        this.refusal = null;
+    }
+
+    private ArgsStorage(final String refusal) {
+        this.refusal = refusal;
+    }
+
+    /**
+     * For the args of a config that {@code system.imports} brings in: every use is an error. The config a
+     * launcher hands over holds the importing config's resolved args and the imports as paths, so the process
+     * that runs it loads an imported config again and would read the object a second time, later: the
+     * generation a commit is conditioned on would no longer be the one of the position the run started from.
+     */
+    static ArgsStorage refusedInImport() {
+        return new ArgsStorage("utils.storage is not available in a config read through system.imports: the"
+                + " job that runs the config loads its imports again and would read the object a second time."
+                + " Declare the arg in the importing config: its args are the imported config's too");
+    }
+
     /** The content of the object, stripped of surrounding white space. The object must exist. */
     public String read(final String path) {
         final VersionedObjectStore.Snapshot snapshot = snapshot(path);
@@ -82,8 +105,9 @@ public final class ArgsStorage {
 
     private static String content(final String path, final VersionedObjectStore.Snapshot snapshot) {
         if(snapshot.bytes() == null) {
-            throw new ReadException("utils.storage.read: " + path + " is " + snapshot.size()
-                    + " bytes. An object read into args holds one value, of at most " + MAX_BYTES + " bytes");
+            // the size is a lower bound when the object is stored compressed
+            throw new ReadException("utils.storage.read: " + path + " is larger than " + MAX_BYTES + " bytes ("
+                    + snapshot.size() + " bytes). An object read into args holds one value");
         }
         final String content = snapshot.text().strip();
         if(!Config.isPlainArgText(content)) {
@@ -96,6 +120,9 @@ public final class ArgsStorage {
     }
 
     private VersionedObjectStore.Snapshot snapshot(final String path) {
+        if(refusal != null) {
+            throw new ReadException(refusal);
+        }
         if(path == null || path.isBlank()) {
             throw new ReadException("utils.storage: the path must not be empty");
         }
@@ -105,6 +132,9 @@ public final class ArgsStorage {
         }
         if(!VersionedObjectStore.supports(path)) {
             throw new ReadException("utils.storage reads Cloud Storage objects only (gs://bucket/object): " + path);
+        }
+        if(!VersionedObjectStore.namesObject(path)) {
+            throw new ReadException("utils.storage: the path must name an object (gs://bucket/object): " + path);
         }
         try {
             final VersionedObjectStore.Snapshot snapshot = VersionedObjectStore.of(path).read(path, MAX_BYTES);
