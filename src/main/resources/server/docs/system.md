@@ -120,6 +120,61 @@ Since `system.context` is ordinary config text, an env-derived arg can also choo
 (see [context](#context)): `context: "${args.mode}"` with
 `mode: "${((env.CLOUD_RUN_TASK_INDEX!'0') == '0')?then('first', 'rest')}"`.
 
+### A value kept between runs in args
+
+An args value can read a small Cloud Storage object when the config is loaded, with `utils.storage`. A value
+that one run left behind — the position it processed up to — is then a literal in the next run's config.
+
+| function | returns |
+|----------|---------|
+| `utils.storage.read(path)` | The content of the object. It is an error when the object does not exist. |
+| `utils.storage.read(path, default)` | The content of the object, or `default` while the object does not exist (the first run). |
+| `utils.storage.generation(path)` | The [generation](https://cloud.google.com/storage/docs/request-preconditions) of the object as it was read, `0` while it does not exist. |
+
+```yaml:example
+system:
+  args:
+    statePath: gs://example-bucket/state/events.txt
+    from: "${utils.storage.read('${args.statePath}', '2026-01-01T00:00:00Z')}"
+    fromGeneration: "${utils.storage.generation('${args.statePath}')}"
+    until: "${utils.datetime.currentTimestamp(-5, 'MINUTES', 'MINUTES')}"
+sources:
+  - name: increment
+    module: bigquery
+    parameters:
+      query: |-
+        SELECT * FROM `myproject.mydataset.events`
+        WHERE updated_at >= TIMESTAMP('${args.from}')
+          AND updated_at <  TIMESTAMP('${args.until}')
+```
+
+- `utils.storage` exists only inside args values, as `env` does. Reference the arg (`${args.from}`) from
+  module parameters: a `${utils.storage.…}` written anywhere else is an error or is not evaluated.
+- The object is read once per config load, by the process that loads the config, with its identity
+  (`storage.objects.get` and `storage.objects.list`, e.g. `roles/storage.objectViewer`: without the
+  permission to list, an object that does not exist yet is answered "forbidden" instead of "not found" and
+  the load fails instead of taking the default). Every `read` and `generation` of the same path in that load
+  answers from that one read, so the generation is the one of the content that was returned. This is what a
+  write that must not replace another run's value is conditioned on: the storage action's
+  [`ifGenerationMatch`](module/action/storage.md#conditional-write).
+- Only `gs://bucket/object` paths are read. A file of the machine that loads the config is out of reach.
+  The bucket must exist: a path whose bucket does not exist is an error, not "the object does not exist".
+- It is not available in the args of a config brought in by [`system.imports`](#import): the process that
+  runs the config loads its imports again and would read the object a second time. Declare the arg in the
+  importing config: its args are the imported config's too.
+- The object holds one plain value: at most 4096 bytes, and none of `$ # { } < ' " \` — the content is read
+  into the config text, and whoever can write the object is not always who wrote the config. White space
+  around the value (the newline at the end of a file) is dropped.
+- The resolved value is logged and kept in the config text of the run, as for any arg. When a config is
+  launched from the Pipeline Builder or the MCP `launch-pipeline` tool, the server reads the object and hands
+  the job the values: the job does not read it again. The exception is an arg that also depends on `env`
+  (a path with `${env.…}` in it): like every env-derived arg it is left to the process that runs the config.
+- An arg passed at startup wins over the declaration (`--parameters=args.from=2026-02-01T00:00:00Z`); the
+  object is then not read for that arg.
+
+The whole pattern — read the position, process the range, commit the new position after the sinks — is
+described in [Incremental batch](incremental.md).
+
 ## context
 
 In context, module configurations for multiple contexts are defined within a single config file. By specifying the context at startup, pipeline processing can be easily switched.

@@ -65,6 +65,10 @@ caller, who only supplies `BIGQUERY_PROC_PARAM.*` values (`docs → deploy/bigqu
   `BIGQUERY_PROC_PARAM.<name>` — caller-supplied, so plain values only — and `MPIPELINE_ENV_*`): tasks sharing a config and args
   resolve it from their own environment. `Config.getLaunchContent()` keeps such args unresolved for the process
   that runs the config — launchers hand over that, not `getContent()`.
+- `${utils.storage.read(path[, default])}` / `${utils.storage.generation(path)}` are readable inside args values
+  only (`ArgsStorage`: one small `gs://` object, plain value, read once per load and frozen into the launched
+  config; refused in a config brought in by `system.imports`, which the running process loads again). With `waits: [sinks.*]` (every sink) and the storage action's `ifGenerationMatch` this is the
+  incremental-batch pattern — user guide `docs → incremental.md`, design `docs/design/incremental-state.md`.
 - `system.imports` can compose config from other files.
 - `ModuleConfig` (base of `SourceConfig`/`TransformConfig`/`SinkConfig`/`ActionConfig`) common fields: `name`, `module`,
   `parameters`, `inputs`, `tags`, `waits`, `sideInputs`, `logs`, `ignore`, `failFast`, `outputFailure`,

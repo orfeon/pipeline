@@ -28,6 +28,22 @@ public class TemplateUtil {
     );
 
     /**
+     * The {@code utils} functions with one more namespace, for a data model that offers it where the shared
+     * {@code utils} must not (a variable of the data model hides the shared one of the same name): the args of a
+     * config get {@code utils.storage} this way, the templates modules evaluate per record do not.
+     */
+    public static Map<String, Object> utilsWith(final String name, final Object functions) {
+        final Map<String, Object> utils = new HashMap<>(UTILS) {
+            @Override
+            public String toString() {
+                return "utils";
+            }
+        };
+        utils.put(name, functions);
+        return utils;
+    }
+
+    /**
      * The classes whose static members {@code statics["<class>"]} may reach in a template. Everything else is
      * refused: an unrestricted static model reaches {@code java.lang.System}, {@code java.lang.Runtime},
      * {@code java.nio.file.Files} and friends, which lets anyone who can supply template text (a config, a

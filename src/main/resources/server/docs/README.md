@@ -66,6 +66,8 @@ in the flow comes from `inputs` / `waits` alone.
 
 Examples of configuration files are listed in the [Examples Page](../../../../../examples/README.md), so try to find and arrange a configuration file that is close to the data processing you want to perform.
 
+A scheduled batch job that processes only what arrived since its last successful run is described in [Incremental batch](incremental.md).
+
 Below is an overview of these built-in modules.
 
 ## Module common attributes
@@ -157,6 +159,26 @@ results of its instances can be put together: the same result schema and the sam
 
 Naming a sink that registers no output is refused when the pipeline is assembled, with the waiting steps as
 the subject of the message: `No input for modules: <names of the steps that wait>`.
+
+`sinks.*` in `waits` stands for **every sink of the pipeline** (in a sink: every other sink). It is how "all of
+them" is written where steps are otherwise named one by one, so that a step meant to follow all the writes —
+a commit, a success marker — does not miss a sink added later:
+
+```yaml
+actions:
+  - name: success_marker
+    module: storage
+    waits: [sinks.*]
+    parameters:
+      output: gs://example-bucket/export/_SUCCESS
+      content: ""
+```
+
+It does not quietly wait on fewer sinks: when one of them registers no output, the pipeline is refused with a
+message that names that sink (name the sinks to wait on instead), and so it is when there is no sink at all.
+Sinks with `ignore: true`, and the failure sinks of `system.failure`, are not among them. The name is reserved:
+it is not read as a wildcard over the outputs of a module called `sinks`. An example of its use is the
+[incremental batch](incremental.md) pattern.
 
 ## Wildcard inputs and the assembly-time `${input.*}` template
 
