@@ -94,6 +94,7 @@ public final class State implements Serializable {
     private final LinkedHashMap<String, Range> cursors;
     /** The positions the store holds for cursors this config does not declare: a commit keeps them. */
     private final LinkedHashMap<String, String> carried;
+    private final boolean skipsEmpty;
 
     private State(
             final String store,
@@ -101,7 +102,8 @@ public final class State implements Serializable {
             final String runId,
             final List<String> waits,
             final LinkedHashMap<String, Range> cursors,
-            final LinkedHashMap<String, String> carried) {
+            final LinkedHashMap<String, String> carried,
+            final boolean skipsEmpty) {
 
         this.store = store;
         this.generation = generation;
@@ -109,6 +111,7 @@ public final class State implements Serializable {
         this.waits = waits;
         this.cursors = cursors;
         this.carried = carried;
+        this.skipsEmpty = skipsEmpty;
     }
 
     public String getStore() {
@@ -135,6 +138,15 @@ public final class State implements Serializable {
     /** False when no cursor moved: there is nothing to commit. */
     public boolean moved() {
         return cursors.values().stream().anyMatch(Range::moved);
+    }
+
+    /**
+     * True when a run of this state does nothing: no cursor moved and the state says {@code onEmpty: skip}.
+     * It is for a cursor that is substituted into a name — the partition a run reads — where an empty range
+     * still names something, which is not complete yet.
+     */
+    public boolean skips() {
+        return skipsEmpty && !moved();
     }
 
     static boolean isDeclared(final JsonObject configJson) {
@@ -282,7 +294,7 @@ public final class State implements Serializable {
         }
 
         final State state = new State(declaration.getStore(), snapshot.generation(), UUID.randomUUID().toString(),
-                List.copyOf(declaration.getWaits()), cursors, carried);
+                List.copyOf(declaration.getWaits()), cursors, carried, declaration.skipsEmpty());
         // A commit must not write an object the next load refuses: every position is within its limit, and
         // together (each cursor twice, with the positions kept for cursors not declared here) they may not be.
         final int size = state.document(null, Instant.EPOCH).length;
@@ -580,6 +592,7 @@ public final class State implements Serializable {
             ranges.add(entry.getKey(), range);
         }
         json.add("cursors", ranges);
+        json.addProperty("skipped", skips());
         json.add("waits", array(waits));
         final Coverage coverage = coverage(config);
         json.add("waited", array(coverage.waited()));
@@ -606,7 +619,9 @@ public final class State implements Serializable {
                     + (entry.getValue().moved() ? "" : " (empty range)"));
         }
         if(!moved()) {
-            lines.add("  no cursor moves: the run takes empty ranges and the commit writes nothing");
+            lines.add(skips()
+                    ? "  no cursor moves: a run is skipped (onEmpty: skip), nothing is read, written or committed"
+                    : "  no cursor moves: the run takes empty ranges and the commit writes nothing");
         }
         final Coverage coverage = coverage(config);
         lines.add("  the commit waits for: " + String.join(", ", coverage.waited()));

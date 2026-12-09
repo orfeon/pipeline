@@ -138,7 +138,9 @@ public class MPipeline {
             return;
         }
 
-        final Map<String, MCollection> outputs = apply(pipeline, pipelineOptions, args, config);
+        final Map<String, MCollection> outputs = skipsRun(pipeline, config)
+                ? new HashMap<>()
+                : apply(pipeline, pipelineOptions, args, config);
 
         for(final Map.Entry<String, MCollection> entry : outputs.entrySet()) {
             if(entry.getKey().endsWith(".failures")) {
@@ -194,6 +196,37 @@ public class MPipeline {
                     args);
             return apply(pipeline, pipelineOptions, args, alterConfig);
         }
+    }
+
+    /**
+     * Assembles the pipeline for a run: as {@link #apply(Pipeline, Config)}, unless the run has nothing to do
+     * (see {@link #skipsRun}). What only checks or describes a config — a dry run, a validation — calls
+     * {@code apply}, which assembles every module whatever the ranges are.
+     */
+    public static Map<String, MCollection> applyRun(final Pipeline pipeline, final Config config) {
+        if(skipsRun(pipeline, config)) {
+            return new HashMap<>();
+        }
+        return apply(pipeline, config);
+    }
+
+    /**
+     * True when the run is skipped: the config declares {@code system.state} with {@code onEmpty: skip} and no
+     * cursor moved. The pipeline is then given the trivial transform of an empty config and no module is
+     * built, so nothing is read, written or committed. It is still a pipeline to run: a launcher that
+     * submits no job at all is a failure on some platforms.
+     */
+    static boolean skipsRun(final Pipeline pipeline, final Config config) {
+        final State state = config.getState();
+        if(state == null || !state.skips()) {
+            return false;
+        }
+        for(final Map.Entry<String, State.Range> entry : state.getCursors().entrySet()) {
+            LOG.info("{}: cursor {} stays at {}", State.NAME, entry.getKey(), entry.getValue().from());
+        }
+        LOG.info("{}: no cursor moved and onEmpty is skip: nothing to do, {} is left as it is", State.NAME, state.getStore());
+        pipeline.apply("Empty", Create.of("").withCoder(StringUtf8Coder.of()));
+        return true;
     }
 
     public static Map<String, MCollection> apply(final Pipeline pipeline, final Config config) {

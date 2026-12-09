@@ -259,6 +259,100 @@ public class DateTimeFunctions {
         return String.format("%0" + padding + "d", dateTime.getDayOfMonth());
     }
 
+    /**
+     * A date or a timestamp shifted by an amount of a unit ({@code DAYS}, {@code HOURS}, {@code MONTHS}, ...),
+     * as text of the kind that was given: {@code plus('2026-01-31', 1, 'DAYS')} is {@code 2026-02-01},
+     * {@code plus('2026-01-01T00:00:00Z', 6, 'HOURS')} is {@code 2026-01-01T06:00:00Z}. The value is ISO 8601
+     * text (a date, or a timestamp with an offset, whose offset is kept) or what the other functions return
+     * ({@code currentDate}, {@code currentTimestamp}).
+     */
+    public String plus(final Object value, final Long amount, final String unit) {
+        if(amount == null || unit == null) {
+            throw new IllegalArgumentException("utils.datetime.plus takes a value, an amount and a unit, e.g. plus(value, 1, 'DAYS')");
+        }
+        final ChronoUnit chronoUnit;
+        try {
+            chronoUnit = ChronoUnit.valueOf(unit);
+        } catch (final IllegalArgumentException e) {
+            throw new IllegalArgumentException("utils.datetime.plus: " + unit + " is not a unit (DAYS, HOURS, MINUTES, WEEKS, MONTHS, ...)");
+        }
+        final Point point = Point.of("utils.datetime.plus", value);
+        try {
+            return point.plus(amount, chronoUnit).text();
+        } catch (final DateTimeException e) {
+            throw new IllegalArgumentException("utils.datetime.plus: " + unit + " cannot be added to "
+                    + (point.date != null ? "a date" : "a timestamp") + " (" + point.text() + ")");
+        }
+    }
+
+    /**
+     * The earlier of two dates or of two timestamps, as the text of the one that is: the upper bound of a
+     * range that must not pass another one, e.g. {@code min(plus(from, 6, 'HOURS'), currentTimestamp())}.
+     * Timestamps are compared as instants, whatever their offsets.
+     */
+    public String min(final Object first, final Object second) {
+        final Point a = Point.of("utils.datetime.min", first);
+        final Point b = Point.of("utils.datetime.min", second);
+        return (a.compareTo("utils.datetime.min", b) <= 0 ? a : b).text();
+    }
+
+    /** The later of two dates or of two timestamps, as the text of the one that is. See {@link #min}. */
+    public String max(final Object first, final Object second) {
+        final Point a = Point.of("utils.datetime.max", first);
+        final Point b = Point.of("utils.datetime.max", second);
+        return (a.compareTo("utils.datetime.max", b) >= 0 ? a : b).text();
+    }
+
+    /** A date, or a timestamp with the offset it was written with ({@code zulu}: written with {@code Z}). */
+    private record Point(LocalDate date, OffsetDateTime timestamp, boolean zulu) {
+
+        static Point of(final String function, final Object value) {
+            return switch (value) {
+                case null -> throw new IllegalArgumentException(function + ": the value must not be null");
+                case LocalDate localDate -> new Point(localDate, null, false);
+                case Instant instant -> new Point(null, instant.atOffset(ZoneOffset.UTC), true);
+                case OffsetDateTime offsetDateTime -> new Point(null, offsetDateTime, false);
+                default -> {
+                    final String text = value.toString().strip();
+                    try {
+                        yield new Point(LocalDate.parse(text), null, false);
+                    } catch (final DateTimeException notADate) {
+                        try {
+                            yield new Point(null, OffsetDateTime.parse(text), text.endsWith("Z"));
+                        } catch (final DateTimeException notATimestamp) {
+                            throw new IllegalArgumentException(function + ": " + text + " is neither a date (2026-01-01)"
+                                    + " nor a timestamp with an offset (2026-01-01T00:00:00Z)");
+                        }
+                    }
+                }
+            };
+        }
+
+        Point plus(final long amount, final ChronoUnit unit) {
+            return date != null
+                    ? new Point(date.plus(amount, unit), null, false)
+                    : new Point(null, timestamp.plus(amount, unit), zulu);
+        }
+
+        int compareTo(final String function, final Point other) {
+            if((date == null) != (other.date == null)) {
+                throw new IllegalArgumentException(function + ": a date and a timestamp cannot be compared ("
+                        + text() + ", " + other.text() + ")");
+            }
+            return date != null
+                    ? date.compareTo(other.date)
+                    : timestamp.toInstant().compareTo(other.timestamp.toInstant());
+        }
+
+        String text() {
+            if(date != null) {
+                return date.toString();
+            }
+            return zulu ? timestamp.toInstant().toString() : DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(timestamp);
+        }
+
+    }
+
     private static LocalDateTime getLocalDateTime(final Instant timestamp, final String timezone) {
         if(timezone == null) {
             return LocalDateTime.ofInstant(timestamp, ZoneOffset.UTC);

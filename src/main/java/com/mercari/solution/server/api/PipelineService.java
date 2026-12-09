@@ -158,7 +158,10 @@ public class PipelineService {
                             .orElse(null));
 
             final Pipeline pipeline = Pipeline.create(pipelineOptions);
-            final Map<String, MCollection> outputs = MPipeline.apply(pipeline, config);
+            // a dry run assembles every module whatever the ranges of system.state are; a run can be skipped
+            final Map<String, MCollection> outputs = dryRun
+                    ? MPipeline.apply(pipeline, config)
+                    : MPipeline.applyRun(pipeline, config);
 
             final JsonObject responseJson = new JsonObject();
             if(!dryRun) {

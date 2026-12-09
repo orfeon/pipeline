@@ -73,6 +73,8 @@ caller, who only supplies `BIGQUERY_PROC_PARAM.*` values (`docs → deploy/bigqu
   cursors kept in one `gs://` JSON object, read once per load after the args, `${state.<cursor>.from|until}`
   substituted over the config text (left unresolved in `getLaunchContent()`: the job reads the store itself),
   committed by a pipeline step gated on `state.waits` with a generation precondition. Batch only, single task.
+  `onEmpty: skip`: a run in which no cursor moved builds no module — decided by the entry points that run a
+  pipeline (`MPipeline.applyRun`), while `MPipeline.apply` (dry run, validation) always assembles everything.
   The step is registered as `system.state`, a reserved name of `waits` next to `sinks.*`.
 - `system.imports` can compose config from other files.
 - `ModuleConfig` (base of `SourceConfig`/`TransformConfig`/`SinkConfig`/`ActionConfig`) common fields: `name`, `module`,
@@ -274,7 +276,7 @@ server test (`mvn test -Pserver -Djib.skip=true -Dtest=DocSectionsTest`), which 
   [screen-dsl.md](docs/design/screen-dsl.md) / [screen-engine.md](docs/design/screen-engine.md) (the `screen` transform),
   [evaluation-dsl.md](docs/design/evaluation-dsl.md) / [evaluation-engine.md](docs/design/evaluation-engine.md) (the `evaluation` transform),
   [profile-dsl.md](docs/design/profile-dsl.md) / [profile-engine.md](docs/design/profile-engine.md) (the `profile` transform — stage 1 implemented, in `util/pipeline/profile/`),
-  [incremental-state.md](docs/design/incremental-state.md) (incremental batch position / `system.state` — phases 0–2a implemented, the rest proposed).
+  [incremental-state.md](docs/design/incremental-state.md) (incremental batch position / `system.state` — phases 0–2b implemented, phase 3 proposed).
   New design documents go here, not in `docs/developer/`.
 - `docs/images/` — images referenced by the root README.
 - `examples/` — runnable example configs (`examples/README.md` indexes them by use case).

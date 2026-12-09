@@ -81,7 +81,7 @@ sinks:
 | The commit is executed twice (a retried bundle or request) | The second execution finds the object holding this run's id and succeeds without writing. |
 | Two runs overlap (the next one starts while the previous one is still running) | Both were loaded from the same position, so both write their range. The one that commits first moves the position; the commit of the other is refused, because the object is no longer what it read, and that job fails with a message naming the job that committed. The position is never moved back, and the next run starts from it. |
 | Someone edits or deletes the object while a run is in progress | The commit of that run is refused, as above. |
-| `next` evaluates to the position already committed (an empty range) | The run takes the empty range and the commit writes nothing. |
+| `next` evaluates to the position already committed (an empty range) | The run takes the empty range and the commit writes nothing. With [`onEmpty: skip`](#a-position-computed-from-the-one-before) the run does nothing at all. |
 | `next` evaluates to a position before the committed one | The config is refused when it is loaded: nothing runs. |
 
 Nothing is skipped in any of these, and a range can be written more than once. That is the contract:
@@ -148,6 +148,54 @@ declares two, and both are committed in one write.
   not exist: an arg cannot read `${state.*}`.
 - **A cursor added later** starts from its `initial`. A position the store holds for a cursor the config no
   longer declares is kept as it is.
+
+### A position computed from the one before
+
+`utils.datetime.plus(value, amount, unit)` shifts a date or a timestamp, and `utils.datetime.min(a, b)` /
+`max(a, b)` take the earlier or the later of two ([template functions](module/common/template.md)). They
+return text of the kind they were given, so the result is a position.
+
+**A bounded catch-up.** The clock, but at most six hours from the committed position: after a long outage
+the runs take the backlog in pieces instead of one run taking all of it.
+
+```yaml
+cursors:
+  window:
+    initial: "2026-01-01T00:00:00Z"
+    next: "${utils.datetime.min(utils.datetime.plus(from, 6, 'HOURS'), utils.datetime.currentTimestamp(-5, 'MINUTES', 'MINUTES'))}"
+```
+
+**One partition per run.** The position is the first day that was not processed yet. A run reads the
+partition of `${state.day.from}` and moves one day on, and never past today: today's partition is not
+complete.
+
+```yaml
+system:
+  state:
+    store: gs://example-bucket/state/daily.json
+    waits: [sinks.*]
+    onEmpty: skip
+    cursors:
+      day:
+        type: date
+        initial: "2026-01-01"
+        next: "${utils.datetime.min(utils.datetime.plus(from, 1, 'DAYS'), utils.datetime.currentDate('UTC'))}"
+sources:
+  - name: partition
+    module: storage
+    parameters:
+      input: gs://example-bucket/events/dt=${state.day.from}/*.avro
+      format: avro
+```
+
+When the position has reached today, `next` is today as well and the range is empty. Without `onEmpty` the
+pipeline would still run, and `${state.day.from}` would name today's partition, read while it is being
+written and then never read again once the position moves. **`onEmpty: skip`** makes such a run do
+nothing: when no cursor moved, no module is built, so nothing is read, written or committed, and the job
+that is submitted is an empty one that succeeds. `onEmpty: run`, the default, is right for a range used as
+a filter (`>= from AND < until`), where an empty range reads nothing by itself. With several cursors, a
+run is skipped only when none of them moved. A dry run assembles the whole config whatever the ranges are,
+and says that a run would be skipped.
 
 ## Conditions the config has to meet
 

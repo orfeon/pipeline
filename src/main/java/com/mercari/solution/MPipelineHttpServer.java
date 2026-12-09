@@ -259,7 +259,7 @@ public class MPipelineHttpServer {
             Options.setOptions(runOptions, config.getOptions());
 
             final Pipeline pipeline = Pipeline.create(runOptions);
-            final Map<String, MCollection> outputs = MPipeline.apply(pipeline, config);
+            final Map<String, MCollection> outputs = MPipeline.applyRun(pipeline, config);
             for(final Map.Entry<String, MCollection> entry : outputs.entrySet()) {
                 if(!entry.getKey().endsWith(".failures")) {
                     LOG.info("output: {}, schema: {}", entry.getKey(), entry.getValue().getSchema());

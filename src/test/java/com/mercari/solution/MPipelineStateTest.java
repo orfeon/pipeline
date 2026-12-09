@@ -427,4 +427,40 @@ public class MPipelineStateTest {
         Assertions.assertNull(stored("streaming"));
     }
 
+    /**
+     * onEmpty: skip: a run whose ranges are all empty builds no module, so nothing is read, written or
+     * committed. Checking the config — a dry run, a validation — still assembles all of it.
+     */
+    @Test
+    public void testAnEmptyRangeCanSkipTheRun() throws Exception {
+        final String name = "skip";
+        cleanDir(name);
+        final String configYaml = config(name, "out", "2026-02-01T00:00:00Z").replace("    waits: [out]\n", "    waits: [out]\n    onEmpty: skip\n");
+        run(Config.load(configYaml), "DONE");
+        final long generation = generation(name);
+
+        cleanDir(name);
+        final Config again = Config.load(configYaml);
+        Assertions.assertTrue(again.getState().skips());
+        final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        Assertions.assertTrue(MPipeline.applyRun(pipeline, again).isEmpty());
+        pipeline.run().waitUntilFinish();
+        Assertions.assertFalse(Files.exists(Path.of(BASE_DIR, name, "out")), "the sink was not built");
+        Assertions.assertEquals(generation, generation(name));
+
+        // what checks the config assembles it
+        final TestPipeline check = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        Assertions.assertTrue(MPipeline.apply(check, again).containsKey("out"));
+
+        // a range that is not empty runs
+        cleanDir(name);
+        final Config next = Config.load(configYaml.replace("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"));
+        Assertions.assertFalse(next.getState().skips());
+        final TestPipeline moving = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        Assertions.assertTrue(MPipeline.applyRun(moving, next).containsKey(State.NAME));
+        moving.run().waitUntilFinish();
+        assertWritten(name, "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z");
+        Assertions.assertEquals("2026-03-01T00:00:00Z", stored(name).getAsJsonObject("cursors").get("window").getAsString());
+    }
+
 }
