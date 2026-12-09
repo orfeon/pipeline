@@ -1,7 +1,7 @@
 # Incremental State (Design Document)
 
 Status: **Implemented** for the building blocks of §4 — phase 0 (§4.1, first group) in #315, phase 1
-(§4.2 – §4.4) in #317 — and for the core of `system.state` (§3, phase 2a): load, substitution, the
+(§4.2 – §4.4) in #317 — and for the core of `system.state` (§3, phase 2a, #318): load, substitution, the
 commit step, compare-and-set, run-id idempotence, dry run. **Proposal** for the rest of §3 (phases
 2b and 3, §6): helpers for `next`, skipping an empty range, the failure-record guard, history
 objects, launch overrides. The user guide is `server/docs/incremental.md`. §2 describes what the
@@ -611,7 +611,7 @@ resolved at load (§3.2, §4.2) nothing needs it.
 |---|---|
 | 0 | §4.1, first group: completion signal for bigtable, firestore, the datastore delete and fanned-out sinks, with tests that `waits` resolves on each. The other paths of §2.4-3 are listed in the user docs as not usable in `waits` and decided sink by sink afterwards (bigquery with the Storage Write API after measuring). Implemented in #315. |
 | 1 | §4.2 and §4.4 (including how the generation read at load reaches the action), then §4.3: the manual pattern becomes short and gets a literal lower bound. User docs for the pattern. Implemented in #317. |
-| 2a | `system.state` on Cloud Storage: load, `next` reading `from`, substitution, the commit step gated on `state.waits`, the list of steps it does not wait for, compare-and-set, run-id idempotence, dry run. With the decisions of §7: cursor types, an empty range that commits nothing, the refusal of jobs split into tasks, the warning on `failFast: false`. Implemented. |
+| 2a | `system.state` on Cloud Storage: load, `next` reading `from`, substitution, the commit step gated on `state.waits`, the list of steps it does not wait for, compare-and-set, run-id idempotence, dry run. With the decisions of §7: cursor types, an empty range that commits nothing, the refusal of jobs split into tasks, the warning on `failFast: false`. Implemented in #318. |
 | 2b | Functions for a `next` computed from `from` (date arithmetic, the smaller of two positions), `onEmpty: skip`, and the examples of §3.7 run as tests (§7-2, §7-7). |
 | 3 | The failure-record guard, the history objects, launch overrides, the range in the Pipeline Builder and the MCP launch response. |
 | deferred | Per-source `incremental`; values taken from step outputs and data-derived positions (§3.6); the load-time query lookup (§4.2); polling sources in streaming, with the store object shared (§3.6); a lease at launch; stores other than Cloud Storage. |
