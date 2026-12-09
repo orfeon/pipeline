@@ -1,0 +1,221 @@
+package com.mercari.solution.module;
+
+import com.google.gson.JsonObject;
+import com.mercari.solution.config.State;
+import com.mercari.solution.module.action.ActionResult;
+import com.mercari.solution.util.cloud.VersionedObjectStore;
+import com.mercari.solution.util.coder.ElementCoder;
+import org.apache.beam.sdk.coders.StringUtf8Coder;
+import org.apache.beam.sdk.transforms.Create;
+import org.apache.beam.sdk.transforms.DoFn;
+import org.apache.beam.sdk.transforms.PTransform;
+import org.apache.beam.sdk.transforms.ParDo;
+import org.apache.beam.sdk.transforms.Wait;
+import org.apache.beam.sdk.values.PBegin;
+import org.apache.beam.sdk.values.PCollection;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The step that commits the positions of {@code system.state} (docs/design/incremental-state.md §3.2, §3.4):
+ * once, after the steps {@code state.waits} names have completed, it writes the store object with every
+ * cursor at its {@code until}, on the condition that the object is still at the generation the config load
+ * read.
+ * <p>
+ * It has to be a step of the pipeline and not something the launching process does after the run: on
+ * Dataflow that process returns right after submission. The topology is the one of an action with
+ * {@code trigger: once} — a seed element gated by {@code Wait.on} — and the result is the same envelope
+ * record, so that another step can wait on the commit as on any action.
+ * <p>
+ * Outcomes:
+ * <ul>
+ *   <li>The object is at the expected generation: it is written ({@code state: DONE}).</li>
+ *   <li>It is not, and holds this run's id: an earlier attempt of this step wrote it and the answer was lost
+ *       (a retried request, a retried bundle). Nothing is written ({@code state: DONE}).</li>
+ *   <li>It is not, and holds another run: that run committed while this one was running. The step fails and
+ *       the job with it; the position neither moves back nor skips a range.</li>
+ *   <li>No cursor moved (every range is empty): nothing is written ({@code state: SKIPPED}), so that the
+ *       object's generation changes only when a position does.</li>
+ * </ul>
+ * A failed commit always fails the job: there is no {@code failFast: false} for it.
+ */
+public class StateCommit extends PTransform<PBegin, PCollection<MElement>> {
+
+    private static final Logger LOG = LoggerFactory.getLogger(StateCommit.class);
+
+    static final String SERVICE = "state";
+    static final String OPERATION = "commit";
+
+    // a failed request is tried again here: not every runner retries a failed bundle
+    private static final int WRITE_ATTEMPTS = 3;
+    private static final long BACKOFF_MILLIS = 1000L;
+
+    private final State state;
+    private final String jobName;
+    private final transient List<PCollection<?>> waits;
+
+    public StateCommit(final State state, final String jobName, final List<PCollection<?>> waits) {
+        this.state = state;
+        this.jobName = jobName;
+        this.waits = waits;
+    }
+
+    public static Schema createOutputSchema() {
+        return ActionResult.createOutputSchema();
+    }
+
+    @Override
+    public PCollection<MElement> expand(final PBegin begin) {
+        final Schema seedSchema = MElement.dummySchema();
+        PCollection<MElement> seed = begin
+                .apply("Seed", Create
+                        .of("")
+                        .withCoder(StringUtf8Coder.of()))
+                .apply("ToElement", ParDo.of(new SeedDoFn()))
+                .setCoder(ElementCoder.of(seedSchema));
+        if(!waits.isEmpty()) {
+            seed = seed
+                    .apply("Wait", Wait.on(waits))
+                    .setCoder(ElementCoder.of(seedSchema));
+        }
+        return seed
+                .apply("Commit", ParDo.of(new CommitDoFn(state, jobName)))
+                .setCoder(ElementCoder.of(createOutputSchema()));
+    }
+
+    /**
+     * Commits the positions of the state to its store. Returns what happened; throws IllegalStateException
+     * when the positions were not committed and trying again would not change that, IOException when the
+     * store could not be reached.
+     */
+    public static ActionResult commit(final State state, final String jobName, final VersionedObjectStore store) throws IOException {
+        if(!state.moved()) {
+            LOG.info("{}: no cursor moved, {} is left as it is", State.NAME, state.getStore());
+            return ActionResult.of(OPERATION, state.getStore(), "SKIPPED", payload(state, state.getGeneration(), "no cursor moved"));
+        }
+        final byte[] document = state.document(jobName, Instant.now());
+        try {
+            final long generation = store.write(state.getStore(), document, "application/json", state.getGeneration());
+            LOG.info("{}: committed {} to {} (generation {} -> {})",
+                    State.NAME, describe(state), state.getStore(), state.getGeneration(), generation);
+            return ActionResult.of(OPERATION, state.getStore(), "DONE", payload(state, generation, null));
+        } catch (final VersionedObjectStore.PreconditionFailedException e) {
+            final VersionedObjectStore.Snapshot current = store.read(state.getStore(), State.MAX_DOCUMENT_BYTES);
+            final String expected = state.getGeneration() == VersionedObjectStore.NOT_EXISTS
+                    ? "did not exist" : "was at generation " + state.getGeneration();
+            final String prefix = State.NAME + ": the positions were not committed. " + state.getStore() + " "
+                    + expected + " when this run read it";
+            if(!current.exists()) {
+                throw new IllegalStateException(prefix + " and does not exist now: it was deleted while this run was"
+                        + " running. " + consequence());
+            }
+            State.Document written = null;
+            if(current.bytes() != null) {
+                try {
+                    written = State.parseDocument(current.text());
+                } catch (final IllegalArgumentException notAStateObject) {
+                    // reported below
+                }
+            }
+            if(written == null) {
+                throw new IllegalStateException(prefix + " and is now at generation " + current.generation()
+                        + ", holding something that is not a state object. " + consequence());
+            }
+            if(state.getRunId().equals(written.runId())) {
+                // what a second execution of this step finds after the first one went through
+                LOG.info("{}: {} already holds the commit of this run (generation {}): nothing written",
+                        State.NAME, state.getStore(), current.generation());
+                return ActionResult.of(OPERATION, state.getStore(), "DONE", payload(state, current.generation(), "already committed"));
+            }
+            throw new IllegalStateException(prefix + " and is now at generation " + current.generation()
+                    + ": another run committed while this one was running"
+                    + (written.jobName() == null ? "" : " (job " + written.jobName() + ")")
+                    + (written.committedAt() == null ? "" : ", at " + written.committedAt())
+                    + ". " + consequence());
+        }
+    }
+
+    private static String consequence() {
+        return "What this run wrote stays written, and the next run starts from the positions stored now";
+    }
+
+    private static String describe(final State state) {
+        final StringBuilder sb = new StringBuilder();
+        for(final Map.Entry<String, State.Range> entry : state.getCursors().entrySet()) {
+            if(!sb.isEmpty()) {
+                sb.append(", ");
+            }
+            sb.append(entry.getKey()).append(": ").append(entry.getValue().from()).append(" -> ").append(entry.getValue().until());
+        }
+        return sb.toString();
+    }
+
+    private static String payload(final State state, final long generation, final String note) {
+        final JsonObject json = new JsonObject();
+        json.addProperty("store", state.getStore());
+        json.addProperty("generation", generation);
+        json.addProperty("runId", state.getRunId());
+        final JsonObject cursors = new JsonObject();
+        for(final Map.Entry<String, State.Range> entry : state.getCursors().entrySet()) {
+            final JsonObject range = new JsonObject();
+            range.addProperty("from", entry.getValue().from());
+            range.addProperty("until", entry.getValue().until());
+            cursors.add(entry.getKey(), range);
+        }
+        json.add("cursors", cursors);
+        if(note != null) {
+            json.addProperty("note", note);
+        }
+        return json.toString();
+    }
+
+    private static class SeedDoFn extends DoFn<String, MElement> {
+
+        @ProcessElement
+        public void processElement(final ProcessContext c) {
+            c.output(MElement.createDummyElement(c.timestamp()));
+        }
+
+    }
+
+    private static class CommitDoFn extends DoFn<MElement, MElement> {
+
+        private final State state;
+        private final String jobName;
+
+        CommitDoFn(final State state, final String jobName) {
+            this.state = state;
+            this.jobName = jobName;
+        }
+
+        @ProcessElement
+        public void processElement(final ProcessContext c) throws Exception {
+            final Instant startedAt = Instant.now();
+            final VersionedObjectStore store = VersionedObjectStore.of(state.getStore());
+            for(int attempt = 1; ; attempt++) {
+                try {
+                    final ActionResult result = commit(state, jobName, store);
+                    c.output(Action.createEnvelope(SERVICE, result, startedAt, c.timestamp()));
+                    return;
+                } catch (final IOException e) {
+                    // The store was not reached, or did not answer. A write whose answer was lost is found by
+                    // the next attempt as "already committed".
+                    if(attempt >= WRITE_ATTEMPTS) {
+                        throw new IllegalStateException(State.NAME + ": the positions were not committed. Writing "
+                                + state.getStore() + " failed " + attempt + " times: " + e.getMessage(), e);
+                    }
+                    LOG.warn("{}: attempt {}/{} to write {} failed: {}. retrying",
+                            State.NAME, attempt, WRITE_ATTEMPTS, state.getStore(), e.getMessage());
+                    Thread.sleep(BACKOFF_MILLIS * attempt);
+                }
+            }
+        }
+
+    }
+
+}

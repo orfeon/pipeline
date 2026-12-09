@@ -351,11 +351,12 @@ export const NODE_CONFIG_PROPS = ['schema', 'strategy', 'trigger', 'operation', 
 const CANVAS_MANAGED_PROPS = ['name', 'module', 'parameters', 'inputs', 'waits', 'sideInputs'];
 
 /**
- * Names in `waits` that stand for a set of modules instead of naming one (`sinks.*`: every sink).
+ * Names in `waits` that name no module: `sinks.*` stands for every sink, `system.state` for the commit
+ * of the positions declared in `system.state`.
  * No connection can draw them, so they are kept in node data (`reservedWaits`) and written back by
  * exportModules: a step that waits on every sink must not lose that wait in a canvas round trip.
  */
-export const RESERVED_WAITS = ['sinks.*'];
+export const RESERVED_WAITS = ['sinks.*', 'system.state'];
 
 function reservedWaitsOf(config) {
     return ((config && Array.isArray(config.waits)) ? config.waits : []).filter(function(name) {

@@ -4,7 +4,238 @@ A job that runs on a schedule and processes only what arrived since the last run
 reads from the position the previous one committed, and moves the position only after its own writes are
 complete. A run that fails leaves the position where it was, so the next run takes the same range again.
 
-It is written with three building blocks, each usable on its own:
+There are two ways to write it:
+
+- [`system.state`](#the-config): declare the position in the config. The framework reads it, puts it in the
+  config, and commits it. This is the short way and the one to start with.
+- [By hand, with the building blocks](#by-hand-with-the-building-blocks) the first is made of — an args
+  function that reads a Cloud Storage object, `waits: [sinks.*]`, and a conditional write. For a case
+  `system.state` does not cover.
+
+Either way the position lives in one small object in Cloud Storage. There is no state table to create.
+
+## The config
+
+Every hour, the rows of a BigQuery table updated since the last run are written to Bigtable:
+
+```yaml
+system:
+  state:
+    store: gs://example-bucket/state/events_to_bigtable.json
+    waits: [to_bigtable]              # the steps whose completion commits the position
+    cursors:
+      window:
+        # the position before any run has committed
+        initial: "2026-01-01T00:00:00Z"
+        # the position this run commits: five minutes ago, truncated to the minute
+        next: "${utils.datetime.currentTimestamp(-5, 'MINUTES', 'MINUTES')}"
+
+sources:
+  - name: increment
+    module: bigquery
+    parameters:
+      query: |-
+        SELECT *
+        FROM `myproject.mydataset.events`
+        WHERE updated_at >= TIMESTAMP('${state.window.from}')
+          AND updated_at <  TIMESTAMP('${state.window.until}')
+
+sinks:
+  - name: to_bigtable
+    module: bigtable
+    inputs: [increment]
+    parameters:
+      projectId: myproject
+      instanceId: myinstance
+      tableId: mytable
+      rowKey: "${user_id}"
+      timestampType: field          # a replayed range overwrites the same cells
+      timestampField: updated_at
+      columns:
+        - family: d
+```
+
+- `${state.window.from}` is the position the last run committed (`initial` while there is none),
+  `${state.window.until}` is `next` as this run evaluated it. Both are fixed once, when the config is loaded,
+  and put in the config as text: the query sees two literals, and a partitioned table is pruned as with any
+  constant.
+- There is no commit to write. A step is added to the pipeline that stores `until` as the new position once
+  the steps named in `state.waits` have completed.
+- The parameters are listed in [system.state](system.md#state).
+
+## What a run does
+
+1. **When the config is loaded**, the store object is read, once. Each cursor gets its range, and the run
+   gets an id. Nothing is written.
+2. **When the pipeline is assembled**, the commit is added as a step that waits on the steps named in
+   `state.waits`. The log lists what the commit waits for and which sinks and actions it does not.
+3. **When those steps have completed**, the commit writes the store object with every cursor at its `until`,
+   on the condition that the object is still what the load read.
+
+## What happens when
+
+| event | outcome |
+|---|---|
+| The job fails before the named steps have completed | The commit does not fire. The next run reads the same `from` and takes the range again, up to its own `until`. |
+| The named steps complete and the commit fails | The same: the range is written again by the next run. |
+| The commit is executed twice (a retried bundle or request) | The second execution finds the object holding this run's id and succeeds without writing. |
+| Two runs overlap (the next one starts while the previous one is still running) | Both were loaded from the same position, so both write their range. The one that commits first moves the position; the commit of the other is refused, because the object is no longer what it read, and that job fails with a message naming the job that committed. The position is never moved back, and the next run starts from it. |
+| Someone edits or deletes the object while a run is in progress | The commit of that run is refused, as above. |
+| `next` evaluates to the position already committed (an empty range) | The run takes the empty range and the commit writes nothing. |
+| `next` evaluates to a position before the committed one | The config is refused when it is loaded: nothing runs. |
+
+Nothing is skipped in any of these, and a range can be written more than once. That is the contract:
+**at least once, in order of commit**. It is not a lock: overlapping runs do their work twice. On Dataflow,
+a fixed job name keeps two runs from overlapping at all, as a job is refused while another of the same name
+is running.
+
+## What the commit covers
+
+The position records "the data up to here reached the steps named in `state.waits`", **not** "the job
+succeeded". Steps upstream of the named ones are covered through them: naming the action that loads the
+files a storage sink wrote covers that sink.
+
+A sink or an action that is not named, and is not upstream of a named one, can still be writing when the
+commit fires. If it fails afterwards, the job fails with the position already moved, and that step never
+receives the range. That is what you want for a side output (a debug sink, a notification) and a loss for
+a destination left out by mistake, so:
+
+- `state.waits` has no default. Write `waits: [sinks.*]` to wait on every sink of the pipeline.
+- Every assembly logs the steps the commit does not wait for, and a dry run reports them
+  (`the commit does NOT wait for: …`; `state.notWaited` in the answer of the server).
+- A name that cannot be waited on is refused when the pipeline is assembled, as in the `waits` of a module:
+  a name that is no step of the pipeline, or a sink that registers no result (see
+  [which sinks can be waited on](README.md#waiting-on-a-sink-waits)).
+
+The commit is itself a step, named `system.state`. Another step can wait on it — a marker written only when
+the position moved, a notification:
+
+```yaml
+actions:
+  - name: committed_marker
+    module: storage
+    waits: [system.state]
+    parameters:
+      output: gs://example-bucket/export/_COMMITTED
+      content: "${state.window.until}"
+```
+
+Its result is the record an action emits (`service: state`, `operation: commit`, `state`: `DONE`, or
+`SKIPPED` when no cursor moved, and a `payload` with the store, its generation and the ranges).
+
+## Cursors
+
+A cursor is one position. Most pipelines have one; a pipeline that reads two sources with different lags
+declares two, and both are committed in one write.
+
+- **`type`** says what the positions are: `timestamp` (the default), `date`, `integer` or `string`. It is how
+  "before" is decided, and a position read from the store that is not of that type is refused. The text of a
+  position is used as it is written: `2026-01-01T09:00:00+09:00` stays that text.
+- **`next` can read the position before it**, as `${from}`, next to the `utils` functions. A run number:
+
+  ```yaml
+  cursors:
+    batch:
+      type: integer
+      initial: 0
+      next: "${(from?number + 1)?c}"
+  ```
+
+- **`next` and `store` can use args** (`${args.<name>}`): args are resolved first. The other way round does
+  not exist: an arg cannot read `${state.*}`.
+- **A cursor added later** starts from its `initial`. A position the store holds for a cursor the config no
+  longer declares is kept as it is.
+
+## Conditions the config has to meet
+
+None of these is checked for you.
+
+1. **Writes that tolerate a replay.** A range is written again after a failure or an overlap. With the
+   bigtable sink use `timestampType: field` (or `fixed`), so a replay overwrites the same cells; the default
+   `server` adds a cell version per replay and lets an older overlapping run overwrite newer values.
+   Use an upsert for a database sink. A write that accumulates (`ADD_TO_CELL`, an append to a table without
+   deduplication) does not fit this pattern.
+2. **A failed record has to fail the job.** A record routed to a dead letter leaves the job successful:
+   the commit fires and that row is never read again. So set no `failFast: false`, on the modules of the flow
+   or in `system.failure` (the modules inherit it; unset in both places, a module's `failFast` is `true` in
+   batch). A fail-fast module fails the job on a write its IO gives up on as well, whatever failure sinks
+   `system.failure` declares: only a module whose `failFast` is `false` routes records to them. With
+   `system.state`, the assembly warns when a step the commit waits for is declared `failFast: false`; it does
+   not stop the commit.
+3. **Every step that has to receive the data is named in `state.waits`**, or is upstream of a named one
+   ([above](#what-the-commit-covers)).
+4. **A boundary column that does not go back in time.** A row whose `updated_at` is before `until` but which
+   becomes visible after the query ran is never read. Use an ingestion or update time rather than an event
+   time, and give `next` a lag (five minutes above) longer than the delay with which rows appear.
+5. **One object per pipeline.** Two configs that share a `store` share a position.
+
+## Running it
+
+- **Schedule it as any batch job** (Cloud Scheduler, a workflow), as a single task: a job that runs several
+  tasks (Cloud Batch, a Cloud Run job with `taskCount` above one) is refused, because each task would decide
+  a range and commit it on its own.
+- **Who reads and who writes.** The object is read by the process that runs the config (on Dataflow the Flex
+  Template launcher) and written by the workers. Both run as the job's service account, which needs
+  `storage.objects.get` and `storage.objects.list` to read, and `storage.objects.create` and
+  `storage.objects.delete` to replace the object (for example `roles/storage.objectUser` on the bucket).
+  Without the permission to list, Cloud Storage answers "forbidden" instead of "not found" for an object that
+  does not exist yet, and the first run fails instead of starting from `initial`.
+- **The bucket must exist.** A path whose bucket does not exist is an error when the config is loaded, not
+  a first run.
+- **Launched from the Pipeline Builder or the MCP server**, the server reads the object to check the config
+  (it needs the two read permissions) and hands the job the config with `system.state` as declared: the job
+  reads the object itself, so the range it takes is decided when the job starts, not when it was launched.
+- **Validation and dry run** read the object and write nothing. The report shows the range each cursor would
+  take and what the commit waits for. A run in the Pipeline Builder that is not a dry run (`run-pipeline`
+  without `dryRun`) is a real run: it writes to the sinks and moves the position.
+- **See the position**: `gcloud storage cat gs://example-bucket/state/events_to_bigtable.json`.
+
+  ```json
+  {
+    "version": 1,
+    "cursors": { "window": "2026-12-05T02:55:00Z" },
+    "run": { "id": "…", "jobName": "…", "from": { "window": "2026-12-05T01:55:00Z" }, "committedAt": "…" }
+  }
+  ```
+
+  `run` describes the run that committed last: its job name, the positions it started from and when it
+  committed.
+- **Move the position** (skip a range, or go back): write the object, with `version` and `cursors` — `run` is
+  not needed.
+
+  ```bash
+  echo '{"version":1,"cursors":{"window":"2026-03-01T00:00:00Z"}}' \
+    | gcloud storage cp - gs://example-bucket/state/events_to_bigtable.json
+  ```
+
+  Do it while no run is in progress, or that run's commit is refused.
+- **Process the pending range in pieces** (a long backlog): make the upper bound an arg,
+  `next: "${args.until}"` with a default in `system.args`, and pass it at launch
+  (`--parameters=args.until=2026-02-01T00:00:00Z`).
+- **Process a past range again without touching the position**: make the store an arg as well
+  (`store: "${args.statePath}"`), write a scratch object holding the lower bound as above, and launch with
+  `args.statePath` pointing at it and `args.until` as the upper bound.
+
+## Limits
+
+- **Batch only.** `system.state` in a streaming pipeline is refused: a streaming job keeps its position in the
+  runner's checkpoints and in the source.
+- **The position is computed when the config is loaded.** That covers a time range over a source that
+  filters on a time column (BigQuery, Spanner, the JDBC family, Datastore, Firestore, an HTTP API with time
+  parameters), a partition or a run number per run. A position that only the data knows — the largest id
+  that was read, a page token — cannot be committed this way.
+- **A position is one plain value** of at most 4096 bytes, without any of `$ # { } < ' " \`: it is read into
+  the config text.
+- **Cloud Storage only.**
+- **Declared by the config that is run**, not by a config brought in by `system.imports`. The modules of an
+  imported config can read `${state.<cursor>.from}` and `${state.<cursor>.until}` of the config that imports
+  them.
+- **A record sent to a failure sink does not stop the commit** (condition 2). **A range cannot be given at
+  launch** other than through args, as shown above.
+
+## By hand, with the building blocks
+
+`system.state` is made of three building blocks, each usable on its own:
 
 | building block | what it does here |
 |---|---|
@@ -12,11 +243,7 @@ It is written with three building blocks, each usable on its own:
 | [`waits: [sinks.*]`](README.md#waiting-on-a-sink-waits) | makes the commit follow every sink of the pipeline |
 | [storage action with `ifGenerationMatch`](module/action/storage.md#conditional-write) | writes the new position, unless another run wrote one in the meantime |
 
-The position lives in one small object in Cloud Storage. There is no state table to create.
-
-## The config
-
-Every hour, the rows of a BigQuery table updated since the last run are written to Bigtable:
+The same pipeline written with them:
 
 ```yaml
 system:
@@ -48,7 +275,7 @@ sinks:
       instanceId: myinstance
       tableId: mytable
       rowKey: "${user_id}"
-      timestampType: field          # a replayed range overwrites the same cells
+      timestampType: field
       timestampField: updated_at
       columns:
         - family: d
@@ -63,89 +290,25 @@ actions:
       ifGenerationMatch: ${args.fromGeneration}
 ```
 
-- `from` and `until` are args, so they are fixed once, when the config is loaded, and the query and the
-  commit use the same two values. The lower bound is a literal in the query: a partitioned table is pruned
-  as with any constant.
-- The first run finds no object: `from` is the default, `fromGeneration` is `0`, and the commit creates the
-  object ("it must not exist").
-- `commit` fires once the sinks have finished, also when the range held no row: the position then moves
-  over the empty range.
+What is the same: the outcomes of [What happens when](#what-happens-when) for a failure, a retried commit
+and an overlap, and the [conditions](#conditions-the-config-has-to-meet).
 
-## What happens when
+### What differs from system.state
 
-| event | outcome |
-|---|---|
-| The job fails while reading or writing | `commit` does not fire. The next run reads the same `from` and takes the range again, up to its own `until`. |
-| The writes succeed and `commit` fails | The same: the range is written again by the next run. |
-| `commit` is executed twice (a retried bundle or request) | The second execution finds the object already holding the value it writes and succeeds without writing. |
-| Two runs overlap (the next one starts while the previous one is still running) | Both were loaded from the same position, so both write their range. The one that commits first moves the position; the commit of the other is refused, because the object is no longer at the generation it read, and that job fails. The position is never moved back, and the next run starts from it. |
-| Someone edits or deletes the object while a run is in progress | The commit of that run is refused, as above. |
-
-Nothing is skipped in any of these, and a range can be written more than once. That is the contract:
-**at least once, in order of commit**. It is not a lock: overlapping runs do their work twice.
-
-## Conditions the config has to meet
-
-None of these is checked for you.
-
-1. **Writes that tolerate a replay.** A range is written again after a failure or an overlap. With the
-   bigtable sink use `timestampType: field` (or `fixed`), so a replay overwrites the same cells; the default
-   `server` adds a cell version per replay and lets an older overlapping run overwrite newer values.
-   Use an upsert for a database sink. A write that accumulates (`ADD_TO_CELL`, an append to a table without
-   deduplication) does not fit this pattern.
-2. **A failed record has to fail the job.** A record routed to a dead letter leaves the job successful:
-   `commit` fires and that row is never read again. So set no `failFast: false`, on the modules of the flow
-   or in `system.failure` (the modules inherit it; unset in both places, a module's `failFast` is `true` in
-   batch). A fail-fast module fails the job on a write its IO gives up on as well, whatever failure sinks
-   `system.failure` declares: only a module whose `failFast` is `false` routes records to them.
-3. **The commit waits on every sink that receives the data.** `waits: [sinks.*]` says so and keeps saying so
-   when a sink is added. It is refused when a sink cannot be waited on (see
-   [which sinks can](README.md#waiting-on-a-sink-waits)): name the sinks to wait on in that case, knowing that
-   the position then moves whatever happens to the others.
-4. **A boundary column that does not go back in time.** A row whose `updated_at` is before `until` but which
-   becomes visible after the query ran is never read. Use an ingestion or update time rather than an event
-   time, and give `until` a lag (five minutes above) longer than the delay with which rows appear.
-5. **One object per pipeline.** Two configs that share a `statePath` share a position.
-
-## Running it
-
-- **Schedule it as any batch job** (Cloud Scheduler, a workflow). A run that finds nothing new is cheap and
-  still commits.
-- **Who reads and who writes.** The object is read by the process that loads the config (on Dataflow the
-  Flex Template launcher; the server, when the job is launched from it) and written by the workers. The
-  first needs `storage.objects.get` and `storage.objects.list` (for example `roles/storage.objectViewer` on
-  the bucket): without the permission to list, Cloud Storage answers "forbidden" instead of "not found" for
-  an object that does not exist yet, and the first run fails instead of taking the default. The workers
-  need `storage.objects.create`, `storage.objects.delete` to replace an existing object, and
-  `storage.objects.get` and `storage.objects.list` to look at the object when the write is refused (for
-  example `roles/storage.objectUser` on the bucket).
-- **The bucket must exist.** A path whose bucket does not exist is an error when the config is loaded, not
-  a first run.
-- **Launched from the Pipeline Builder or the MCP server**, the config is loaded by the server: it reads the
-  position and hands the job a config in which `from`, `fromGeneration` and `until` are already values. The
-  job does not read the object again.
-- **Validation and dry run** read the object and write nothing.
-- **See the position**: `gcloud storage cat gs://example-bucket/state/events_to_bigtable.txt`.
-- **Move the position** (skip a range, or go back): write the object, e.g.
-  `echo '2026-03-01T00:00:00Z' | gcloud storage cp - gs://example-bucket/state/events_to_bigtable.txt`.
-  A trailing newline is ignored. Do it while no run is in progress, or that run's commit is refused.
-- **Process the pending range in pieces** (a long backlog): pass an upper bound at launch,
-  `--parameters=args.until=2026-02-01T00:00:00Z`. An arg passed at launch wins over the declaration.
-- **Go back and catch up**: pass `args.from` alone. The run reads from there up to now and commits now.
-- **Process a past range again without touching the position**: pass the range and a scratch object,
-  `args.from`, `args.until` and `args.statePath=gs://example-bucket/state/scratch.txt`. Without the scratch
-  object the run would commit that past `until` over the real position and move it back.
-
-## Limits
-
-- **Batch only.** A streaming job has no "after the writes": use the checkpointing of the streaming source.
-- **The position is computed when the config is loaded.** That covers a time range over a source that
-  filters on a time column (BigQuery, Spanner, the JDBC family, Datastore, Firestore, an HTTP API with time
-  parameters). A position that only the data knows — the largest id that was read, a page token — cannot be
-  committed this way.
-- **The object holds one plain value** of at most 4096 bytes, without any of `$ # { } < ' " \`: it is read
-  into the config text. Keep two values in two objects.
-- **Cloud Storage only**, for the read and for the conditional write.
+- **The object holds the position alone**, as plain text (`2026-12-05T02:55:00Z`), not a JSON object. Move it
+  with `echo '2026-03-01T00:00:00Z' | gcloud storage cp - gs://…`; a trailing newline is ignored. Keep two
+  values in two objects.
+- **A retried commit is recognised by its content**, not by a run id: an object that already holds exactly
+  the value to write counts as written. Two runs that commit the same value are therefore not told apart.
+- **An empty range still commits**: the object is written again with the same value.
+- **Nothing checks the order**: an `until` before `from` is written as it is. Passing `args.from` and
+  `args.until` of a past range at launch moves the position back, unless `args.statePath` points at a scratch
+  object.
+- **Launched from the Pipeline Builder or the MCP server**, the server reads the object and hands the job a
+  config in which `from`, `fromGeneration` and `until` are already values. The job does not read the object
+  again, so the server needs the read permissions and the workers the write permissions.
+- **An arg passed at launch wins over the declaration**: `args.until` to process a backlog in pieces,
+  `args.from` alone to go back and catch up to now.
 - **Not in an imported config.** `utils.storage` is read in the args of the config that is launched. A
   config brought in by `system.imports` is loaded again by the job that runs it, so a read there would not
   be the one the position of the run came from: it is an error. Declare the arg in the importing config:

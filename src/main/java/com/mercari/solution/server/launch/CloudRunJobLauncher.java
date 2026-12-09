@@ -74,6 +74,13 @@ public class CloudRunJobLauncher implements Launcher {
                         + " (create the job first with `gcloud run jobs create`, see docs/deploy/cloud-run-jobs.md)"));
         final String jobName = CloudRunUtil.jobName(project, region, job);
 
+        final Integer tasks = request.paramInt("taskCount");
+        if(tasks != null && tasks > 1 && request.config().getState() != null) {
+            // every task would refuse it when it loads the config: said here, before a job is started
+            throw new IllegalArgumentException("system.state cannot be used in a job that runs several tasks (taskCount: "
+                    + tasks + "): each task would decide a range and commit it on its own. Launch it with one task");
+        }
+
         final String launchId = ConfigStager.newLaunchId();
         final String stagingLocation = defaults.resolve(runner, LaunchDefaults.KEY_STAGING_LOCATION,
                 request.param("stagingLocation")).orElse(null);

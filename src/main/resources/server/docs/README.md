@@ -180,6 +180,10 @@ Sinks with `ignore: true`, and the failure sinks of `system.failure`, are not am
 it is not read as a wildcard over the outputs of a module called `sinks`. An example of its use is the
 [incremental batch](incremental.md) pattern.
 
+`system.state` in `waits` is the other reserved name: the step that stores the positions of
+[`system.state`](system.md#state). A step that names it runs after the positions moved. It exists only in a
+config that declares `system.state`.
+
 ## Wildcard inputs and the assembly-time `${input.*}` template
 
 A module that produces multiple named outputs (for example the `partition` transform, or the spanner source in all-tables mode) registers them as `<moduleName>.<tag>`. A downstream module can bind **all** of them at once with a wildcard input:
