@@ -2,6 +2,7 @@ package com.mercari.solution.util.domain.text.template;
 
 import com.mercari.solution.util.DateTimeUtil;
 
+import java.math.BigDecimal;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -266,9 +267,18 @@ public class DateTimeFunctions {
      * text (a date, or a timestamp with an offset, whose offset is kept) or what the other functions return
      * ({@code currentDate}, {@code currentTimestamp}).
      */
-    public String plus(final Object value, final Long amount, final String unit) {
+    public String plus(final Object value, final Number amount, final String unit) {
         if(amount == null || unit == null) {
             throw new IllegalArgumentException("utils.datetime.plus takes a value, an amount and a unit, e.g. plus(value, 1, 'DAYS')");
+        }
+        // A number of a template reaches a Long parameter cut to its whole part: 0.5 DAYS would add nothing,
+        // and a position computed that way would never move.
+        final long wholeAmount;
+        try {
+            wholeAmount = new BigDecimal(amount.toString()).longValueExact();
+        } catch (final ArithmeticException | NumberFormatException e) {
+            throw new IllegalArgumentException("utils.datetime.plus: the amount must be a whole number, and "
+                    + amount + " is not: use a smaller unit (12 HOURS for half a day)");
         }
         final ChronoUnit chronoUnit;
         try {
@@ -278,7 +288,7 @@ public class DateTimeFunctions {
         }
         final Point point = Point.of("utils.datetime.plus", value);
         try {
-            return point.plus(amount, chronoUnit).text();
+            return point.plus(wholeAmount, chronoUnit).text();
         } catch (final DateTimeException e) {
             throw new IllegalArgumentException("utils.datetime.plus: " + unit + " cannot be added to "
                     + (point.date != null ? "a date" : "a timestamp") + " (" + point.text() + ")");
@@ -303,25 +313,34 @@ public class DateTimeFunctions {
         return (a.compareTo("utils.datetime.max", b) >= 0 ? a : b).text();
     }
 
-    /** A date, or a timestamp with the offset it was written with ({@code zulu}: written with {@code Z}). */
-    private record Point(LocalDate date, OffsetDateTime timestamp, boolean zulu) {
+    /**
+     * A date, or a timestamp with the offset it was written with ({@code zulu}: written with {@code Z}).
+     * {@code written} is the text it was read from, null when it was not read from text: a value that is
+     * returned as it was given ({@code min}, {@code max}) keeps that text, as a position does.
+     */
+    private record Point(LocalDate date, OffsetDateTime timestamp, boolean zulu, String written) {
 
         static Point of(final String function, final Object value) {
             return switch (value) {
                 case null -> throw new IllegalArgumentException(function + ": the value must not be null");
-                case LocalDate localDate -> new Point(localDate, null, false);
-                case Instant instant -> new Point(null, instant.atOffset(ZoneOffset.UTC), true);
-                case OffsetDateTime offsetDateTime -> new Point(null, offsetDateTime, false);
+                case LocalDate localDate -> new Point(localDate, null, false, null);
+                case Instant instant -> new Point(null, instant.atOffset(ZoneOffset.UTC), true, null);
+                case OffsetDateTime offsetDateTime -> new Point(null, offsetDateTime, false, null);
                 default -> {
                     final String text = value.toString().strip();
                     try {
-                        yield new Point(LocalDate.parse(text), null, false);
+                        yield new Point(LocalDate.parse(text), null, false, text);
                     } catch (final DateTimeException notADate) {
                         try {
-                            yield new Point(null, OffsetDateTime.parse(text), text.endsWith("Z"));
-                        } catch (final DateTimeException notATimestamp) {
-                            throw new IllegalArgumentException(function + ": " + text + " is neither a date (2026-01-01)"
-                                    + " nor a timestamp with an offset (2026-01-01T00:00:00Z)");
+                            yield new Point(null, OffsetDateTime.parse(text), text.endsWith("Z"), text);
+                        } catch (final DateTimeException notAnOffsetDateTime) {
+                            try {
+                                // what a timestamp position also accepts: the end of a day written 24:00:00Z
+                                yield new Point(null, Instant.parse(text).atOffset(ZoneOffset.UTC), true, text);
+                            } catch (final DateTimeException notATimestamp) {
+                                throw new IllegalArgumentException(function + ": " + text + " is neither a date (2026-01-01)"
+                                        + " nor a timestamp with an offset (2026-01-01T00:00:00Z)");
+                            }
                         }
                     }
                 }
@@ -330,8 +349,8 @@ public class DateTimeFunctions {
 
         Point plus(final long amount, final ChronoUnit unit) {
             return date != null
-                    ? new Point(date.plus(amount, unit), null, false)
-                    : new Point(null, timestamp.plus(amount, unit), zulu);
+                    ? new Point(date.plus(amount, unit), null, false, null)
+                    : new Point(null, timestamp.plus(amount, unit), zulu, null);
         }
 
         int compareTo(final String function, final Point other) {
@@ -345,6 +364,9 @@ public class DateTimeFunctions {
         }
 
         String text() {
+            if(written != null) {
+                return written;
+            }
             if(date != null) {
                 return date.toString();
             }

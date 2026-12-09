@@ -117,8 +117,9 @@ public class MPipeline {
         if(pipelineOptions.getDryRun()) {
             // assemble only: module validation, schema resolution and feature plan compilation run at
             // assembly time, so a failing config fails here without launching a job (same path as a real
-            // run: system.failure.alterConfig fallback and the empty-pipeline short-circuit included)
-            final Map<String, MCollection> outputs = apply(pipeline, pipelineOptions, args, config);
+            // run: system.failure.alterConfig fallback and the empty-pipeline short-circuit included; a
+            // run that system.state would skip, onEmpty: skip, is assembled all the same)
+            final Map<String, MCollection> outputs = apply(pipeline, pipelineOptions, args, config, false);
             final StringBuilder report = new StringBuilder("dry run: pipeline assembled successfully (not run)\n");
             for(final Map.Entry<String, MCollection> entry : outputs.entrySet()) {
                 if(entry.getKey().endsWith(".failures")) {
@@ -138,9 +139,7 @@ public class MPipeline {
             return;
         }
 
-        final Map<String, MCollection> outputs = skipsRun(pipeline, config)
-                ? new HashMap<>()
-                : apply(pipeline, pipelineOptions, args, config);
+        final Map<String, MCollection> outputs = apply(pipeline, pipelineOptions, args, config, true);
 
         for(final Map.Entry<String, MCollection> entry : outputs.entrySet()) {
             if(entry.getKey().endsWith(".failures")) {
@@ -168,17 +167,27 @@ public class MPipeline {
         }
     }
 
+    /**
+     * @param run true for a run, which {@code system.state} can skip ({@link #skipsRun}); false for a dry run,
+     *            which assembles every module whatever the ranges are. The config assembled in place of one
+     *            that failed ({@code system.failure.alterConfig}) is held to the same rule.
+     */
     private static Map<String, MCollection> apply(
             final Pipeline pipeline,
             final MPipelineOptions pipelineOptions,
             final String[] args,
-            final Config config) throws IOException {
+            final Config config,
+            final boolean run) throws IOException {
 
         if(Optional.ofNullable(config.getEmpty()).orElse(false)) {
             // the trivial transform keeps the pipeline runnable; main() runs it (running it here too
             // used to submit the pipeline twice)
             LOG.info("Empty pipeline");
             pipeline.apply("Empty", Create.of("").withCoder(StringUtf8Coder.of()));
+            return new HashMap<>();
+        }
+
+        if(run && skipsRun(pipeline, config)) {
             return new HashMap<>();
         }
 
@@ -194,7 +203,7 @@ public class MPipeline {
                     pipelineOptions.getContext(),
                     pipelineOptions.getFormat(),
                     args);
-            return apply(pipeline, pipelineOptions, args, alterConfig);
+            return apply(pipeline, pipelineOptions, args, alterConfig, run);
         }
     }
 
@@ -217,16 +226,30 @@ public class MPipeline {
      * submits no job at all is a failure on some platforms.
      */
     static boolean skipsRun(final Pipeline pipeline, final Config config) {
-        final State state = config.getState();
-        if(state == null || !state.skips()) {
+        if(!isSkippedRun(pipeline.getOptions(), config)) {
             return false;
         }
+        final State state = config.getState();
         for(final Map.Entry<String, State.Range> entry : state.getCursors().entrySet()) {
             LOG.info("{}: cursor {} stays at {}", State.NAME, entry.getKey(), entry.getValue().from());
         }
         LOG.info("{}: no cursor moved and onEmpty is skip: nothing to do, {} is left as it is", State.NAME, state.getStore());
         pipeline.apply("Empty", Create.of("").withCoder(StringUtf8Coder.of()));
         return true;
+    }
+
+    /**
+     * Whether a run of the config with these options is skipped, without touching a pipeline: for an entry
+     * point that answers a skipped run itself instead of running the trivial pipeline (serve mode).
+     */
+    public static boolean isSkippedRun(final PipelineOptions options, final Config config) {
+        final State state = config.getState();
+        if(state == null || !state.skips()) {
+            return false;
+        }
+        // system.state is for batch pipelines: left to the assembly, which refuses it (checkState). Skipped,
+        // the config would be submitted as a streaming job that does nothing and does not end.
+        return !OptionUtil.isStreaming(options);
     }
 
     public static Map<String, MCollection> apply(final Pipeline pipeline, final Config config) {

@@ -88,7 +88,7 @@ Consult each module's documentation for which of its parameters accept templates
 | `currentDateTime(zone[, plusSeconds[, pattern]])` | current datetime string |
 | `currentTimestamp([plusAmount[, unit]][, truncateUnit])` | current timestamp, optionally shifted/truncated |
 | `currentEpochSeconds([plusSeconds])` | current epoch seconds |
-| `plus(value, amount, unit)` | a date or a timestamp shifted by an amount of a unit (`DAYS`, `HOURS`, `MONTHS`, ...; a negative amount goes back), as text of the kind given: `plus('2026-01-31', 1, 'DAYS')` is `2026-02-01`, `plus('2026-01-01T00:00:00Z', 6, 'HOURS')` is `2026-01-01T06:00:00Z`. The value is ISO 8601 text (a date, or a timestamp with an offset, which is kept) or what `currentDate` / `currentTimestamp` return |
+| `plus(value, amount, unit)` | a date or a timestamp shifted by an amount of a unit (`DAYS`, `HOURS`, `MONTHS`, ...; the amount is a whole number, and a negative one goes back), as text of the kind given: `plus('2026-01-31', 1, 'DAYS')` is `2026-02-01`, `plus('2026-01-01T00:00:00Z', 6, 'HOURS')` is `2026-01-01T06:00:00Z`. The value is ISO 8601 text (a date, or a timestamp with an offset, which is kept) or what `currentDate` / `currentTimestamp` return |
 | `min(a, b)` / `max(a, b)` | the earlier / the later of two dates or of two timestamps, as text (timestamps are compared as instants, whatever their offsets): `min(plus(from, 6, 'HOURS'), currentTimestamp())` |
 
 ### utils.bigtable

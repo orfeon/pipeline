@@ -109,7 +109,8 @@ a destination left out by mistake, so:
 
 The commit is itself a step, named `system.state`. Another step can wait on it — a marker written once the
 position is stored, a notification. It runs when the commit has completed, which includes a run over an empty
-range, where the commit stores nothing (`SKIPPED`); it does not run when the commit fails:
+range, where the commit stores nothing (`SKIPPED`); it does not run when the commit fails, nor in a run that
+[`onEmpty: skip`](#a-position-computed-from-the-one-before) skips, where no step is built:
 
 ```yaml
 actions:
@@ -190,9 +191,12 @@ sources:
 
 When the position has reached today, `next` is today as well and the range is empty. Without `onEmpty` the
 pipeline would still run, and `${state.day.from}` would name today's partition, read while it is being
-written and then never read again once the position moves. **`onEmpty: skip`** makes such a run do
+written: every such run writes the part it finds, before the run of the day after takes the whole
+partition. **`onEmpty: skip`** makes such a run do
 nothing: when no cursor moved, no module is built, so nothing is read, written or committed, and the job
-that is submitted is an empty one that succeeds. `onEmpty: run`, the default, is right for a range used as
+that is submitted is an empty one that succeeds (a [Cloud Run service](deploy/cloud-run-service.md)
+answers `SKIPPED` instead of `DONE`). A step that waits on `system.state` is not built either: it
+does not run in a skipped run. `onEmpty: run`, the default, is right for a range used as
 a filter (`>= from AND < until`), where an empty range reads nothing by itself. With several cursors, a
 run is skipped only when none of them moved. A dry run assembles the whole config whatever the ranges are,
 and says that a run would be skipped.

@@ -3,7 +3,7 @@
 Status: **Implemented** for the building blocks of §4 — phase 0 (§4.1, first group) in #315, phase 1
 (§4.2 – §4.4) in #317 — and for `system.state` (§3) up to phase 2: load, substitution, the
 commit step, compare-and-set, run-id idempotence, dry run (phase 2a, #318), the functions for a
-`next` computed from `from` and `onEmpty: skip` (phase 2b). **Proposal** for the rest of §3 (phase
+`next` computed from `from` and `onEmpty: skip` (phase 2b, #319). **Proposal** for the rest of §3 (phase
 3, §6): the failure-record guard, history objects, launch overrides. The user guide is `server/docs/incremental.md`. §2 describes what the
 code allowed before these changes; it was derived by reading the code, and its example config has
 not been run end to end.
@@ -616,7 +616,7 @@ resolved at load (§3.2, §4.2) nothing needs it.
 | 0 | §4.1, first group: completion signal for bigtable, firestore, the datastore delete and fanned-out sinks, with tests that `waits` resolves on each. The other paths of §2.4-3 are listed in the user docs as not usable in `waits` and decided sink by sink afterwards (bigquery with the Storage Write API after measuring). Implemented in #315. |
 | 1 | §4.2 and §4.4 (including how the generation read at load reaches the action), then §4.3: the manual pattern becomes short and gets a literal lower bound. User docs for the pattern. Implemented in #317. |
 | 2a | `system.state` on Cloud Storage: load, `next` reading `from`, substitution, the commit step gated on `state.waits`, the list of steps it does not wait for, compare-and-set, run-id idempotence, dry run. With the decisions of §7: cursor types, an empty range that commits nothing, the refusal of jobs split into tasks, the warning on `failFast: false`. Implemented in #318. |
-| 2b | Functions for a `next` computed from `from` (date arithmetic, the smaller of two positions), `onEmpty: skip`, and the examples of §3.7 run as tests (§7-2, §7-7). Implemented. |
+| 2b | Functions for a `next` computed from `from` (date arithmetic, the smaller of two positions), `onEmpty: skip`, and the examples of §3.7 run as tests (§7-2, §7-7). Implemented in #319. |
 | 3 | The failure-record guard, the history objects, launch overrides, the range in the Pipeline Builder and the MCP launch response. |
 | deferred | Per-source `incremental`; values taken from step outputs and data-derived positions (§3.6); the load-time query lookup (§4.2); polling sources in streaming, with the store object shared (§3.6); a lease at launch; stores other than Cloud Storage. |
 
@@ -647,11 +647,15 @@ The questions as they were asked, each followed by what was decided before phase
    gives the pipeline the single trivial transform of `empty: true` and builds no module: nothing
    is read, written or committed, the store keeps its generation, and a job is submitted on every
    runner, so the question of a launcher that submits nothing does not arise (not run on Dataflow
-   yet). The decision is taken by the entry points that run a pipeline (`MPipeline.main`, serve
-   mode, the in-process Dataflow launcher, a server run that is not dry), not by `MPipeline.apply`:
-   a dry run and the validations assemble every module whatever the ranges are, and report
-   `skipped`. With several cursors a run is skipped only when none moved. A step that waits on
-   `system.state` does not run in a skipped run, unlike over an empty range with `onEmpty: run`.
+   yet). The decision is taken by the entry points that run a pipeline (`MPipeline.main`, the
+   in-process Dataflow launcher, a server run that is not dry), not by `MPipeline.apply`: a dry
+   run and the validations assemble every module whatever the ranges are, and report `skipped`.
+   The config assembled in place of one that failed (`system.failure.alterConfig`) is held to the
+   same rule. Serve mode has no job to submit: it answers the request with `SKIPPED` without
+   running a pipeline, as it answers `EMPTY` for an empty config. A config that the state refuses
+   anyway is not skipped: with streaming options the assembly runs and refuses it. With several
+   cursors a run is skipped only when none moved. A step that waits on `system.state` does not run
+   in a skipped run, unlike over an empty range with `onEmpty: run`.
 3. **Counting failure records.** The guard of §3.4 needs, at the commit step, the failure collections
    of the named steps and of the steps upstream of them. How that is wired through `MErrorHandler`
    is not designed yet, and neither is the attribution of a record an IO routed through the

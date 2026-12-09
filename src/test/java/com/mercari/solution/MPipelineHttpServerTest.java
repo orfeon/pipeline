@@ -3,6 +3,7 @@ package com.mercari.solution;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mercari.solution.config.Config;
+import com.mercari.solution.util.cloud.VersionedObjectStore;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -268,6 +269,59 @@ public class MPipelineHttpServerTest {
         final Map<String, String> args2 = new HashMap<>();
         Assertions.assertEquals("[{\"id\":1}]", MPipelineHttpServer.unwrapPubSubPush("[{\"id\":1}]", args2));
         Assertions.assertTrue(args2.isEmpty());
+    }
+
+    /**
+     * system.state with onEmpty: skip and no cursor moved: the request is answered SKIPPED without running a
+     * pipeline, and the store is left as it is.
+     */
+    @Test
+    public void testSkippedRun() throws Exception {
+        final String store = "memory://http-server-state/skip.json";
+        final String config = """
+            {
+              "system": {
+                "state": {
+                  "store": "%s",
+                  "waits": ["out"],
+                  "onEmpty": "skip",
+                  "cursors": {
+                    "day": { "type": "date", "initial": "2026-01-01", "next": "2026-01-01" }
+                  }
+                }
+              },
+              "sources": [
+                {
+                  "name": "input",
+                  "module": "create",
+                  "parameters": {
+                    "type": "element",
+                    "schema": { "fields": [{ "name": "day", "type": "string" }] },
+                    "elements": [{ "day": "${state.day.from}" }]
+                  }
+                }
+              ],
+              "sinks": [
+                { "name": "out", "module": "debug", "inputs": ["input"] }
+              ]
+            }
+            """.formatted(store);
+        final MPipelineHttpServer server = new MPipelineHttpServer(
+                BASE_ARGS, null, false, Config.Format.unknown, null, 1);
+        final int port = server.start(0);
+        try(final HttpClient client = HttpClient.newHttpClient()) {
+            final HttpResponse<String> run = client.send(
+                    HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/run"))
+                            .POST(HttpRequest.BodyPublishers.ofString(config))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            Assertions.assertEquals(200, run.statusCode(), "body: " + run.body());
+            final JsonObject result = JsonParser.parseString(run.body()).getAsJsonObject();
+            Assertions.assertEquals("SKIPPED", result.get("state").getAsString());
+            Assertions.assertNull(VersionedObjectStore.memory().get(store));
+        } finally {
+            server.stop();
+        }
     }
 
 }

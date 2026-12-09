@@ -209,7 +209,7 @@ public class PipelineService {
                 responseJson.add("args", resolvedArgs);
             }
             // system.state: the range each cursor takes and what the commit waits for. A dry run reads the store and
-            // commits nothing; a run that is not dry has committed by now.
+            // commits nothing; a run that is not dry has committed by now, unless it was skipped ('skipped').
             if(config.getState() != null) {
                 responseJson.add("state", config.getState().toJson(config));
             }

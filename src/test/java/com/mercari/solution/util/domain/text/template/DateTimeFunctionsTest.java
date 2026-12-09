@@ -51,6 +51,11 @@ public class DateTimeFunctionsTest {
         Assertions.assertThrows(IllegalArgumentException.class, () -> functions.plus("2026-01-01T00:00:00", 1L, "DAYS"));
         Assertions.assertThrows(IllegalArgumentException.class, () -> functions.plus(null, 1L, "DAYS"));
         Assertions.assertThrows(IllegalArgumentException.class, () -> functions.plus("2026-01-01", null, "DAYS"));
+
+        // an amount that is not whole is not cut to its whole part: half a day would add nothing
+        e = Assertions.assertThrows(IllegalArgumentException.class, () -> functions.plus("2026-01-01", 0.5, "DAYS"));
+        Assertions.assertTrue(e.getMessage().contains("the amount must be a whole number"), e.getMessage());
+        Assertions.assertEquals("2026-01-02", functions.plus("2026-01-01", 1.0, "DAYS"));
     }
 
     @Test
@@ -63,6 +68,11 @@ public class DateTimeFunctionsTest {
         Assertions.assertEquals("2026-01-01T08:00:00+09:00", functions.min("2026-01-01T00:00:00Z", "2026-01-01T08:00:00+09:00"));
         Assertions.assertEquals("2026-01-01T00:00:00Z", functions.max("2026-01-01T00:00:00Z", "2026-01-01T08:00:00+09:00"));
         Assertions.assertEquals("2026-01-01T00:00:00Z", functions.min("2026-01-01T00:00:00Z", Instant.parse("2026-01-01T00:00:01Z")));
+        // the one that is returned is the text that was given, not that instant written again
+        Assertions.assertEquals("2026-01-01T00:00:00.5Z", functions.min("2026-01-01T00:00:00.5Z", "2026-01-02T00:00:00Z"));
+        Assertions.assertEquals("2026-01-01T00:00:00+00:00", functions.max("2026-01-01T00:00:00+00:00", "2025-01-01T00:00:00Z"));
+        // what a timestamp position also accepts: the end of a day
+        Assertions.assertEquals("2026-01-02T06:00:00Z", functions.plus("2026-01-01T24:00:00Z", 6L, "HOURS"));
 
         final IllegalArgumentException e = Assertions.assertThrows(IllegalArgumentException.class,
                 () -> functions.min("2026-01-01", "2026-01-01T00:00:00Z"));
@@ -84,6 +94,14 @@ public class DateTimeFunctionsTest {
         Assertions.assertTrue(capped.endsWith(":00Z"), capped);
         Assertions.assertEquals("2026-01-31", TemplateUtil.executeStrictTemplate(
                 "${utils.datetime.max(day, utils.datetime.currentDate('UTC', -36500))}", data));
+        // a number of a template is not cut to a whole one on its way to the function
+        final RuntimeException e = Assertions.assertThrows(RuntimeException.class,
+                () -> TemplateUtil.executeStrictTemplate("${utils.datetime.plus(day, 0.5, 'DAYS')}", data));
+        Throwable root = e;
+        while(root.getCause() != null) {
+            root = root.getCause();
+        }
+        Assertions.assertTrue(root.getMessage().contains("the amount must be a whole number"), root.getMessage());
     }
 
 }

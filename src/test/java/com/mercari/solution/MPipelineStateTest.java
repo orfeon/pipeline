@@ -425,6 +425,15 @@ public class MPipelineStateTest {
         final String messages = messages(Assertions.assertThrows(RuntimeException.class, () -> MPipeline.apply(pipeline, config)));
         Assertions.assertTrue(messages.contains("system.state is for batch pipelines"), messages);
         Assertions.assertNull(stored("streaming"));
+
+        // a run that onEmpty: skip would skip is refused as well: skipped, it would be a streaming job that never ends
+        final Config skipping = Config.load(config("streaming-skip", "out", "2026-01-01T00:00:00Z")
+                .replace("    waits: [out]\n", "    waits: [out]\n    onEmpty: skip\n"));
+        Assertions.assertTrue(skipping.getState().skips());
+        final TestPipeline skipped = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        skipped.getOptions().as(StreamingOptions.class).setStreaming(true);
+        final String skippedMessages = messages(Assertions.assertThrows(RuntimeException.class, () -> MPipeline.applyRun(skipped, skipping)));
+        Assertions.assertTrue(skippedMessages.contains("system.state is for batch pipelines"), skippedMessages);
     }
 
     /**
