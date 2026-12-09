@@ -87,6 +87,9 @@ Three deliberate boundaries:
   draw: it is kept in node data as `reservedWaits` and written back the same way. The module config
   modal is where it is seen and edited: it shows those names as `waits` and takes them back on save
   (a wait on a module typed there is not kept — that one is a connection).
+  This covers `waits` only: `system.state` written in the `inputs` of an action (to read the commit's
+  result record) is not a connection either and is dropped by a canvas edit, with an "Unresolved input
+  reference" status. Keeping it needs the same mechanism for inputs.
   Replacing the node-editor library should touch this file only.
 - **canvas → UI callbacks are injected.** `initDrawflow({ onEditNode, onShowSchema,
   onShowRecords })` receives the modal-opening functions from `main.js`, so

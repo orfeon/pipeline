@@ -99,6 +99,12 @@ public class StateCommit extends PTransform<PBegin, PCollection<MElement>> {
             return ActionResult.of(OPERATION, state.getStore(), "SKIPPED", payload(state, state.getGeneration(), "no cursor moved"));
         }
         final byte[] document = state.document(jobName, Instant.now());
+        if(document.length > State.MAX_DOCUMENT_BYTES) {
+            // the load leaves room for the job name: this is one longer than that room
+            throw new IllegalStateException(State.NAME + ": the positions were not committed. " + state.getStore()
+                    + " would hold " + document.length + " bytes, and a state object holds at most "
+                    + State.MAX_DOCUMENT_BYTES + ": the next run could not read it");
+        }
         try {
             final long generation = store.write(state.getStore(), document, "application/json", state.getGeneration());
             LOG.info("{}: committed {} to {} (generation {} -> {})",

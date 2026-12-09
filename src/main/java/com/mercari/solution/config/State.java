@@ -57,6 +57,9 @@ public final class State implements Serializable {
     /** The store object holds the positions and a few lines about the run that committed them. */
     public static final int MAX_DOCUMENT_BYTES = 65536;
 
+    /** Of those, what a load leaves for what only the commit knows: the job name. */
+    static final int RUN_RESERVE_BYTES = 1024;
+
     static final int VERSION = 1;
 
     private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{state\\.([A-Za-z_][A-Za-z0-9_]*)\\.([^}]*)\\}");
@@ -144,12 +147,20 @@ public final class State implements Serializable {
      * Args are resolved before the state, which is what lets the store path and {@code next} use them. The
      * other way round does not exist, and is said here: left to the template engine, an arg that reads
      * {@code ${state.*}} fails as an undefined variable.
+     *
+     * @param loadArgs the args passed at load, which override the declared ones; null when there are none
+     * @param inherits true for an imported config whose modules read the state of the config that imports it
      */
-    static void checkArgs(final JsonObject declared) {
-        if(!isDeclared(declared)) {
+    static void checkArgs(final JsonObject declared, final Map<String, String> loadArgs, final boolean inherits) {
+        if(!isDeclared(declared) && !inherits) {
             return;
         }
-        for(final Map.Entry<String, String> entry : Config.declaredArgs(declared).entrySet()) {
+        // the args as they are resolved: those the config declares, overridden by those passed at load
+        final Map<String, String> args = Config.declaredArgs(declared);
+        if(loadArgs != null) {
+            args.putAll(loadArgs);
+        }
+        for(final Map.Entry<String, String> entry : args.entrySet()) {
             if(entry.getValue() != null && entry.getValue().contains("${state.")) {
                 throw new IllegalArgumentException("args." + entry.getKey() + " reads ${state.*}: args are resolved"
                         + " before the state and cannot read it. Write ${state.<cursor>.from} /"
@@ -270,8 +281,18 @@ public final class State implements Serializable {
             }
         }
 
-        return new State(declaration.getStore(), snapshot.generation(), UUID.randomUUID().toString(),
+        final State state = new State(declaration.getStore(), snapshot.generation(), UUID.randomUUID().toString(),
                 List.copyOf(declaration.getWaits()), cursors, carried);
+        // A commit must not write an object the next load refuses: every position is within its limit, and
+        // together (each cursor twice, with the positions kept for cursors not declared here) they may not be.
+        final int size = state.document(null, Instant.EPOCH).length;
+        if(size > MAX_DOCUMENT_BYTES - RUN_RESERVE_BYTES) {
+            throw new IllegalArgumentException("system.state: with the positions of this run " + declaration.getStore()
+                    + " would hold " + size + " bytes, and a state object holds at most "
+                    + (MAX_DOCUMENT_BYTES - RUN_RESERVE_BYTES) + " before the job name is added: the next run could"
+                    + " not read it. Keep fewer cursors in one store, or shorter positions");
+        }
+        return state;
     }
 
     /**
@@ -390,9 +411,10 @@ public final class State implements Serializable {
         }
         final int version;
         try {
-            version = json.get("version").getAsInt();
+            // exact: 1.5 is not version 1
+            version = json.get("version").getAsBigDecimal().intValueExact();
         } catch (final RuntimeException e) {
-            throw new IllegalArgumentException("is not a state object: its version is not a number");
+            throw new IllegalArgumentException("is not a state object: its version is not a whole number");
         }
         if(version != VERSION) {
             throw new IllegalArgumentException("is a state object of version " + version + ", and this build reads"

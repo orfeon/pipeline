@@ -231,7 +231,8 @@ sources:
 - The store is written only if it is still what this run read: when another run committed in the meantime,
   the step fails and the job with it.
 - A position is one plain value: at most 4096 bytes, of the cursor's type, and none of `$ # { } < ' " \`.
-  One read from the store that is not is refused, and is not shown in the error.
+  One read from the store that is not is refused, and is not shown in the error. The object holds at most
+  65536 bytes: positions that would not fit together are refused when the config is loaded.
 - Batch only, in a job that runs as a single task, and declared by the config that is run: a config brought
   in by [`imports`](#import) does not declare one, and its modules read the positions of the config that
   imports it.

@@ -433,6 +433,13 @@ public class MPipeline {
             final Set<String> moduleNames) {
 
         if(state == null) {
+            // Without a state the name is not the commit's: a module called system.state, or one called system
+            // through a tagged output, registers it as it did before the name was reserved.
+            final boolean registered = moduleNames.stream()
+                    .anyMatch(name -> State.NAME.equals(name) || State.NAME.startsWith(name + "."));
+            if(registered) {
+                return;
+            }
             final List<String> waiting = new ArrayList<>();
             for(final List<? extends ModuleConfig> modules : List.of(
                     config.getSources(), config.getTransforms(), config.getSinks(), config.getActions())) {
@@ -572,6 +579,10 @@ public class MPipeline {
                 .filter(Objects::nonNull)
                 .map(SinkConfig::getName)
                 .collect(Collectors.toSet()));
+        if(config.getState() != null) {
+            // the result of the commit is the envelope record of an action
+            names.add(State.NAME);
+        }
         return names;
     }
 

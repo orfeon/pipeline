@@ -470,7 +470,7 @@ public class Config implements Serializable {
             final State state;
             try {
                 final JsonObject declared = jsonObject;
-                State.checkArgs(declared);
+                State.checkArgs(declared, templateArgs, inherited != null);
                 // An imported config is loaded again by the process that runs the launched config: what its
                 // args read from storage would not be the values this load froze, so they do not read it.
                 final ResolvedArgs resolved = resolveArgs(declared, templateArgs, env,

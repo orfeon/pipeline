@@ -248,6 +248,31 @@ public class MPipelineStateTest {
     }
 
     /**
+     * A step that waits on the commit runs when the commit has completed, and a commit that had nothing to
+     * store has completed: such a step is not one that runs "only when a position moved".
+     */
+    @Test
+    public void testAStepAfterTheCommitRunsOverAnEmptyRangeToo() throws Exception {
+        final String name = "empty-after";
+        cleanDir(name);
+        final String marker = "memory://mpipeline-state/empty-after.marker";
+        final Config config = Config.load(config(name, "out", "2026-01-01T00:00:00Z") + """
+                actions:
+                  - name: marker
+                    module: storage
+                    waits: [system.state]
+                    parameters:
+                      output: %s
+                      content: "${state.window.until}"
+                      ifGenerationMatch: 0
+                """.formatted(marker));
+        Assertions.assertFalse(config.getState().moved());
+        run(config, "SKIPPED");
+        Assertions.assertNull(stored(name));
+        Assertions.assertEquals("2026-01-01T00:00:00Z", STORE.get(marker));
+    }
+
+    /**
      * The step is executed at least once. Its second execution finds the object moved, by this run: that is a
      * commit that went through, not another writer.
      */
@@ -366,6 +391,21 @@ public class MPipelineStateTest {
                 """);
         Assertions.assertTrue(messages.contains("waits: system.state is the commit of system.state, which this config does not declare."
                 + " Steps waiting on it: log"), messages);
+
+        // without a state the name is not taken: a module called system.state is waited on as any other
+        final Config named = Config.load(SOURCE.replace("${state.window.from}", "a").replace("${state.window.until}", "b")
+                .replace("name: input", "name: system.state") + """
+                sinks:
+                  - name: out
+                    module: storage
+                    inputs: [system.state]
+                    waits: [system.state]
+                    parameters:
+                      output: %s/reserved-named/data
+                      format: json
+                """.formatted(BASE_DIR));
+        final Map<String, MCollection> outputs = MPipeline.apply(TestPipeline.create().enableAbandonedNodeEnforcement(false), named);
+        Assertions.assertTrue(outputs.containsKey("out"), "outputs: " + outputs.keySet());
 
         // a module of that name next to a state
         messages = assemblyFailure(config("reserved", "out", "2026-02-01T00:00:00Z") + """

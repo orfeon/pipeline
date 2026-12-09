@@ -182,6 +182,46 @@ public class ConfigStateTest {
                 """ + MODULES;
         final String messages = failure(config);
         Assertions.assertTrue(messages.contains("args.lower reads ${state.*}"), messages);
+
+        // an arg passed at load is an arg too, and is told the same
+        final String declared = config.replace("${state.window.from}", "2026-01-01T00:00:00Z");
+        final RuntimeException e = Assertions.assertThrows(RuntimeException.class,
+                () -> Config.parse(declared, null, Config.Format.yaml, Map.of("lower", "${state.window.from}"), Map.of()));
+        Assertions.assertTrue(messages(e).contains("args.lower reads ${state.*}"), messages(e));
+    }
+
+    /**
+     * Each position is within its limit, and all of them together may not be: a run must not store an object
+     * the next load refuses as too large.
+     */
+    @Test
+    public void testPositionsThatDoNotFitTheObject() {
+        final String head = """
+                system:
+                  state:
+                    store: memory://config-state/%s.json
+                    waits: [out]
+                    cursors:
+                      window:
+                        initial: "2026-01-01T00:00:00Z"
+                        next: "2026-02-01T00:00:00Z"
+                """;
+        final StringBuilder cursors = new StringBuilder();
+        for(int i = 0; i < 9; i++) {
+            if(i == 2) {
+                // two long cursors fit
+                Assertions.assertTrue(parse(head.formatted("fits") + cursors + MODULES).getState().moved());
+            }
+            cursors.append("      long").append(i).append(":\n")
+                    .append("        type: string\n")
+                    .append("        initial: \"").append("a".repeat(4000)).append("\"\n")
+                    .append("        next: \"").append("b".repeat(4000)).append("\"\n");
+        }
+        // nine do not: each is stored twice, as its position and as where the run started from
+        final String messages = failure(head.formatted("too-large") + cursors + MODULES);
+        Assertions.assertTrue(messages.contains("would hold"), messages);
+        Assertions.assertTrue(messages.contains("the next run could not read it"), messages);
+        Assertions.assertNull(STORE.get("memory://config-state/too-large.json"));
     }
 
     @Test
@@ -265,6 +305,10 @@ public class ConfigStateTest {
 
         STORE.put(store, "{\"version\":2,\"cursors\":{\"window\":\"2026-03-01T00:00:00Z\"}}");
         Assertions.assertTrue(failure(config(store, cursor)).contains("is a state object of version 2"));
+
+        // 1.5 is not version 1
+        STORE.put(store, "{\"version\":1.5,\"cursors\":{\"window\":\"2026-03-01T00:00:00Z\"}}");
+        Assertions.assertTrue(failure(config(store, cursor)).contains("its version is not a whole number"));
 
         STORE.put(store, "{\"version\":1,\"cursors\":{\"window\":{\"at\":\"2026-03-01T00:00:00Z\"}}}");
         Assertions.assertTrue(failure(config(store, cursor)).contains("the position of cursor window is not a value"));

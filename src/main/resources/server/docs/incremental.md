@@ -107,8 +107,9 @@ a destination left out by mistake, so:
   a name that is no step of the pipeline, or a sink that registers no result (see
   [which sinks can be waited on](README.md#waiting-on-a-sink-waits)).
 
-The commit is itself a step, named `system.state`. Another step can wait on it — a marker written only when
-the position moved, a notification:
+The commit is itself a step, named `system.state`. Another step can wait on it — a marker written once the
+position is stored, a notification. It runs when the commit has completed, which includes a run over an empty
+range, where the commit stores nothing (`SKIPPED`); it does not run when the commit fails:
 
 ```yaml
 actions:
@@ -121,7 +122,9 @@ actions:
 ```
 
 Its result is the record an action emits (`service: state`, `operation: commit`, `state`: `DONE`, or
-`SKIPPED` when no cursor moved, and a `payload` with the store, its generation and the ranges).
+`SKIPPED` when no cursor moved, and a `payload` with the store, its generation and the ranges). In the
+Pipeline Builder, the canvas keeps `system.state` in the `waits` of a step; written in the `inputs` of an
+action, to read that record, it is dropped by a canvas edit — edit such a config in the Config view.
 
 ## Cursors
 
@@ -225,7 +228,8 @@ None of these is checked for you.
   parameters), a partition or a run number per run. A position that only the data knows — the largest id
   that was read, a page token — cannot be committed this way.
 - **A position is one plain value** of at most 4096 bytes, without any of `$ # { } < ' " \`: it is read into
-  the config text.
+  the config text. The object holds at most 65536 bytes: a config whose positions would not fit (many
+  cursors with long positions) is refused when it is loaded.
 - **Cloud Storage only.**
 - **Declared by the config that is run**, not by a config brought in by `system.imports`. The modules of an
   imported config can read `${state.<cursor>.from}` and `${state.<cursor>.until}` of the config that imports

@@ -317,7 +317,8 @@ As implemented (phase 2a, `module/StateCommit`, `MPipeline.setStateResult`): the
 builds the commit as it builds a module, once every name of `state.waits` is in the outputs, and
 registers its result — the envelope record of an action (`service: state`, `operation: commit`) —
 under the name `system.state`. The name is reserved, in `waits` next to `sinks.*`: a step can wait
-on the commit (a marker written only when the positions moved, a notification). That was not in
+on the commit (a marker written once the positions are stored, a notification; it runs over an
+empty range too, where the commit completes as `SKIPPED` without storing anything). That was not in
 the proposal; it comes with building the commit where every other step is built, and it is what
 lets a test read the outcome of a commit. What the commit waits for and does not wait for is told
 from the references of the config (`State.coverage`): logged at assembly and shown by a dry run,
@@ -346,7 +347,10 @@ be reconstructed afterwards.
 As implemented (phase 2a): the store goes through `util/cloud/VersionedObjectStore`, as
 `utils.storage` and the storage action's `ifGenerationMatch` do, so tests name the in-process store
 (`memory://`) in `state.store` the way the tests of those two do — it reaches nothing outside the
-process, which is the reason a local path is refused. The object is at most 65536 bytes. A position
+process, which is the reason a local path is refused. The object is at most 65536 bytes, on both
+sides: a load refuses positions that would not fit together (each cursor is written twice, as its
+position and in `run.from`; 1024 bytes are kept for the job name), and the commit refuses to write
+a larger one, so a run cannot store an object the next load would not read. A position
 the store holds for a cursor the config does not declare is written back as it was, so removing a
 cursor from a config and adding it again does not lose its position. `run.from` and `run.jobName`
 are there for the operator; the load reads `version` and `cursors` only, which is what an object
