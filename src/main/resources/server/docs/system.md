@@ -9,6 +9,7 @@ The following items can be defined as system.
 | context   | String                        | Specify pipeline execution path.                                                                |
 | imports   | Array<Import\>                | Configuration to import external config files.                                                  |
 | failure   | Failure                       | Configure Pipeline-wide handling of failed processes. including dead-letter sink definitions    |
+| state     | [State](#state)               | Positions kept between the runs of a batch pipeline, for a job that resumes from where the last run ended |
 
 ## args
 
@@ -173,7 +174,68 @@ sources:
   object is then not read for that arg.
 
 The whole pattern — read the position, process the range, commit the new position after the sinks — is
-described in [Incremental batch](incremental.md).
+described in [Incremental batch](incremental.md). [`system.state`](#state) does all three from one
+declaration.
+
+## state
+
+`state` declares the positions a batch pipeline keeps between runs, so that a scheduled job processes only
+what arrived since the last run that succeeded. The config is loaded with the range of this run in it, and
+the new positions are stored once the writes are complete. [Incremental batch](incremental.md) is the guide:
+what a run does, what happens on a failure or an overlap, and what the config has to take care of.
+
+| parameter | type | optional | description |
+|-----------|------|----------|-------------|
+| store | String | required | The Cloud Storage object the positions are kept in (`gs://bucket/object`). One object per pipeline. It is created by the first run that commits. |
+| waits | Array<String\> | required | The steps (sinks or actions) whose completion commits the positions; `sinks.*` for every sink. No default. |
+| cursors | Map<String,Cursor\> | required | The positions, by name. A name holds letters, digits and `_`. |
+
+Cursor:
+
+| parameter | type | optional | description |
+|-----------|------|----------|-------------|
+| type | Enum | optional | `timestamp` (default; ISO 8601 with an offset, e.g. `2026-01-01T00:00:00Z`), `date` (`2026-01-01`), `integer` or `string` (ordered as text). |
+| initial | String | required | The position before any run has committed. |
+| next | String | required | The position this run commits. A template evaluated once, when the config is loaded: it reads the `utils` functions and, as `${from}`, the position committed before this run. |
+
+```yaml:example
+system:
+  state:
+    store: gs://example-bucket/state/events.json
+    waits: [to_bigtable]
+    cursors:
+      window:
+        initial: "2026-01-01T00:00:00Z"
+        next: "${utils.datetime.currentTimestamp(-5, 'MINUTES', 'MINUTES')}"
+sources:
+  - name: increment
+    module: bigquery
+    parameters:
+      query: |-
+        SELECT * FROM `myproject.mydataset.events`
+        WHERE updated_at >= TIMESTAMP('${state.window.from}')
+          AND updated_at <  TIMESTAMP('${state.window.until}')
+```
+
+- `${state.<cursor>.from}` is the position the last run committed (`initial` while there is none) and
+  `${state.<cursor>.until}` the evaluated `next`. Both are put in the config text when it is loaded, like
+  `${args.*}`, anywhere in the modules. Another name after `${state.<cursor>.` is an error.
+- Args are resolved before the state: `store`, `initial` and `next` can use `${args.<name>}`, and an arg
+  cannot read `${state.*}`.
+- `next` must not be before the committed position: the config is then refused when it is loaded. When it is
+  the same position the range is empty; the pipeline runs over it and nothing is stored.
+- The positions are stored by a step of the pipeline, after the steps named in `waits` have completed. A sink
+  or an action that is neither named nor upstream of a named one can fail after the positions moved: the
+  assembly log and the dry run list them. The step is named `system.state` and can itself be named in the
+  `waits` of another step.
+- The store is written only if it is still what this run read: when another run committed in the meantime,
+  the step fails and the job with it.
+- A position is one plain value: at most 4096 bytes, of the cursor's type, and none of `$ # { } < ' " \`.
+  One read from the store that is not is refused, and is not shown in the error. The object holds at most
+  65536 bytes: positions that would not fit together are refused when the config is loaded.
+- Batch only, in a job that runs as a single task, and declared by the config that is run: a config brought
+  in by [`imports`](#import) does not declare one, and its modules read the positions of the config that
+  imports it.
 
 ## context
 

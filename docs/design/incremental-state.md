@@ -1,9 +1,12 @@
 # Incremental State (Design Document)
 
-Status: **Proposal** for `system.state` (§3, phases 2–3): not implemented. **Implemented** for the
-building blocks of §4: phase 0 (§4.1, first group) in #315, phase 1 (§4.2 – §4.4) in #317, with the
-user guide `server/docs/incremental.md`. §2 describes what the code allowed before those two
-changes; it was derived by reading the code, and its example config has not been run end to end.
+Status: **Implemented** for the building blocks of §4 — phase 0 (§4.1, first group) in #315, phase 1
+(§4.2 – §4.4) in #317 — and for the core of `system.state` (§3, phase 2a, #318): load, substitution, the
+commit step, compare-and-set, run-id idempotence, dry run. **Proposal** for the rest of §3 (phases
+2b and 3, §6): helpers for `next`, skipping an empty range, the failure-record guard, history
+objects, launch overrides. The user guide is `server/docs/incremental.md`. §2 describes what the
+code allowed before these changes; it was derived by reading the code, and its example config has
+not been run end to end.
 
 Scope: incremental batch pipelines — a job that runs on a schedule and processes only the data after
 the position the previous successful run reached (the typical case: every hour, read the rows of a
@@ -258,6 +261,28 @@ args value can read. A position can therefore be computed from the previous one 
 the clock: one partition further, the previous number plus one, or the clock capped at a maximum
 distance from `from` so that a long outage is caught up in bounded pieces (§3.7).
 
+As implemented (phase 2a, `config/StateConfig`, `config/State`):
+
+- **A cursor has a type**, `state.cursors.<name>.type`: `timestamp` (the default), `date`, `integer`
+  or `string`. The order of §3.4 and the empty range of §7-2 need two positions compared, and text
+  does not compare as time (`09:00+09:00` is `00:00Z`). The type also holds a position read from
+  the store to more than "a plain value". It is used to check and to compare only: the text of a
+  position is substituted as written.
+- **Args first, then the state.** `store`, `initial` and `next` can use `${args.*}`, which are
+  substituted over them as over the rest of the config. An arg cannot read `${state.*}`; one that
+  tries is told so when the config is loaded. `next` is evaluated with `from` and the shared
+  `utils`: `env` and `utils.storage` reach it through an arg.
+- **Only the exact names are placeholders**: `${state.<cursor>.from}` and `${state.<cursor>.until}`
+  of a declared cursor. Another field of a declared cursor, or `from` / `until` of a cursor that is
+  not declared, is an error at load. Anything else starting with `${state.` is left alone: a
+  module's own template may read a record field of that name.
+- **Declared by the config that is run.** A config brought in by `system.imports` does not declare
+  a state — an import can be shared by several pipelines, which would then share a position — and
+  its modules read the positions of the config that imports it.
+- **What the author evaluates is checked as what the next run reads.** `initial` and the evaluated
+  `next` are held to the rules of a stored position, so a run cannot commit a position the next
+  run would refuse.
+
 ### 3.2 Lifecycle
 
 1. **Config load.** The process that runs the config reads the store object and remembers its
@@ -288,6 +313,18 @@ submission (`MPipeline.main` waits for the job on direct / prism / spark only), 
 something the launcher does after the run. The existing `Action` `once` topology (a seed element
 gated by `Wait.on`) is what this step needs.
 
+As implemented (phase 2a, `module/StateCommit`, `MPipeline.setStateResult`): the assembly loop
+builds the commit as it builds a module, once every name of `state.waits` is in the outputs, and
+registers its result — the envelope record of an action (`service: state`, `operation: commit`) —
+under the name `system.state`. The name is reserved, in `waits` next to `sinks.*`: a step can wait
+on the commit (a marker written once the positions are stored, a notification; it runs over an
+empty range too, where the commit completes as `SKIPPED` without storing anything). That was not in
+the proposal; it comes with building the commit where every other step is built, and it is what
+lets a test read the outcome of a commit. What the commit waits for and does not wait for is told
+from the references of the config (`State.coverage`): logged at assembly and shown by a dry run,
+with the steps that wait on the commit listed apart. A failed commit always fails the job: the
+step takes no `failFast: false`.
+
 ### 3.3 Store
 
 A small JSON object:
@@ -303,9 +340,21 @@ A small JSON object:
 Cloud Storage first: it has the generation precondition the commit needs, and it does not depend on
 the kind of source, so the same block serves a Spanner or JDBC increment. A local path is refused
 in `state.store`, for the reason given in §4.2: validation and dry run read the store (§3.5), and
-the process doing so may be a server evaluating a config it did not author. Tests replace the store
-in code, not through a path a config can name. Optionally each commit also writes one object under
-`<store>.history/` (range, job name, commit time) so that an outage can be reconstructed afterwards.
+the process doing so may be a server evaluating a config it did not author. Optionally each commit
+also writes one object under `<store>.history/` (range, job name, commit time) so that an outage can
+be reconstructed afterwards.
+
+As implemented (phase 2a): the store goes through `util/cloud/VersionedObjectStore`, as
+`utils.storage` and the storage action's `ifGenerationMatch` do, so tests name the in-process store
+(`memory://`) in `state.store` the way the tests of those two do — it reaches nothing outside the
+process, which is the reason a local path is refused. The object is at most 65536 bytes, on both
+sides: a load refuses positions that would not fit together (each cursor is written twice, as its
+position and in `run.from`; 1024 bytes are kept for the job name), and the commit refuses to write
+a larger one, so a run cannot store an object the next load would not read. A position
+the store holds for a cursor the config does not declare is written back as it was, so removing a
+cursor from a config and adding it again does not lose its position. `run.from` and `run.jobName`
+are there for the operator; the load reads `version` and `cursors` only, which is what an object
+written by hand to move a position needs.
 
 ### 3.4 Commit semantics
 
@@ -324,6 +373,13 @@ in code, not through a path a config can name. Optionally each commit also write
   opt-out exists for pipelines whose dead letter is replayed by other means.
 - **Monotonic.** `until` earlier than `from` fails the load, before anything runs.
 
+As implemented (phase 2a): compare-and-set, the run-id rule and the order check as above. A failed
+write is tried again inside the step (three times), since not every runner retries a bundle; an
+attempt whose answer was lost is found by the next one as "already committed". The failure message
+of an overlap names the job that committed and when. The failure-record guard is phase 3: until
+then the assembly warns when a step the commit waits for is declared `failFast: false` (§7-3), and
+the commit goes on. An empty range commits nothing (§7-2).
+
 Against §2.3 this leaves the author with three things. Condition 4 stays, as a declared choice
 instead of an omission that goes unnoticed: `state.waits` names every step that has to receive the
 data. The other two the framework can neither take away nor check: sinks that tolerate a replay, and
@@ -340,6 +396,13 @@ enough lag in `next` (§2.3, late rows).
 - **Server launch.** The server leaves `${state.*}` unresolved in the config it hands to the job, as
   it does for env-derived args (`Config.getLaunchContent`): the job reads the store itself, so the
   generation it commits against is the one it actually read.
+
+As implemented (phase 2a): dry run and server launch as above; the overrides are phase 3. The
+server still loads the config it launches, to validate it, and so reads the store with its own
+identity: it needs the read permissions, and the range it could report is a preview, not the one
+the job will take. A run on the server that is not a dry run (`run-pipeline` without `dryRun`) is a
+real run: it writes to the sinks and commits. Until the overrides exist, a range is given at launch
+through args (`next: "${args.until}"`, `store: "${args.statePath}"` with a scratch object).
 
 ### 3.6 What it deliberately does not do
 
@@ -552,33 +615,72 @@ resolved at load (§3.2, §4.2) nothing needs it.
 |---|---|
 | 0 | §4.1, first group: completion signal for bigtable, firestore, the datastore delete and fanned-out sinks, with tests that `waits` resolves on each. The other paths of §2.4-3 are listed in the user docs as not usable in `waits` and decided sink by sink afterwards (bigquery with the Storage Write API after measuring). Implemented in #315. |
 | 1 | §4.2 and §4.4 (including how the generation read at load reaches the action), then §4.3: the manual pattern becomes short and gets a literal lower bound. User docs for the pattern. Implemented in #317. |
-| 2 | `system.state` on Cloud Storage: load, `next` reading `from`, substitution, the commit step gated on `state.waits`, the list of steps it does not wait for, compare-and-set, run-id idempotence, dry run. |
+| 2a | `system.state` on Cloud Storage: load, `next` reading `from`, substitution, the commit step gated on `state.waits`, the list of steps it does not wait for, compare-and-set, run-id idempotence, dry run. With the decisions of §7: cursor types, an empty range that commits nothing, the refusal of jobs split into tasks, the warning on `failFast: false`. Implemented in #318. |
+| 2b | Functions for a `next` computed from `from` (date arithmetic, the smaller of two positions), `onEmpty: skip`, and the examples of §3.7 run as tests (§7-2, §7-7). |
 | 3 | The failure-record guard, the history objects, launch overrides, the range in the Pipeline Builder and the MCP launch response. |
 | deferred | Per-source `incremental`; values taken from step outputs and data-derived positions (§3.6); the load-time query lookup (§4.2); polling sources in streaming, with the store object shared (§3.6); a lease at launch; stores other than Cloud Storage. |
 
 ## 7. Open questions
 
+The questions as they were asked, each followed by what was decided before phase 2.
+
 1. **Names.** `from` / `until` read well for a time range and less well for an id cursor
    (`previous` / `next`?).
+
+   *Decided: `from` / `until`.* They say that the range is half-open; `next` is already the name of
+   the parameter, and `${state.<cursor>.next}` would give the template and what it evaluated to one
+   name; the cursors §3.7 covers are mostly time ranges.
 2. **An empty range.** When `until` equals `from`, run the pipeline over nothing, or skip it and
    leave the store untouched?
+
+   *Decided: run, and commit nothing* (phase 2a). For a time cursor an empty range is rare and
+   harmless, and a store rewritten with the same positions would change generation for no reason,
+   refusing the commit of an overlapping run that had something to commit. Skipping matters for a
+   cursor substituted into a path (one partition per run): the range is empty but the path still
+   names a partition, one that is not complete. That is `onEmpty: skip`, in phase 2b with the
+   helpers it depends on (§7-7), built on the existing empty pipeline (`empty: true`) so that every
+   runner submits something (a Flex Template launcher that submits no job is expected to be
+   reported as a failed launch; to be confirmed in that phase).
 3. **Counting failure records.** The guard of §3.4 needs, at the commit step, the failure collections
    of the named steps and of the steps upstream of them. How that is wired through `MErrorHandler`
    is not designed yet, and neither is the attribution of a record an IO routed through the
    pipeline-wide handler: until it has one, such a record blocks the commit whichever step it came
    from. Only the modules whose `failFast` is `false` are concerned: the handler does not reach the
    IOs of a fail-fast module (§2.3-2).
+
+   *Decided: the wiring stays a question for phase 3.* Phase 2a warns at assembly, naming the steps
+   the commit waits for that are declared `failFast: false`: the guard concerns no other step, so
+   the warning shows the case without counting anything. It is not an error, which would need an
+   opt-out whose meaning the guard of phase 3 would change.
 4. **Jobs split into tasks.** Tasks that share a config and args (Cloud Batch, a Cloud Run job with
    several tasks) would each commit, and all but one would fail the precondition. Reject
    `system.state` when the task count is above one, or commit from task 0 only?
+
+   *Decided: reject* (phase 2a; at load from the platform's task count, and by the Cloud Run job
+   launcher before it starts a job). Each task loads the config on its own, so each evaluates
+   `next` on its own clock and the tasks would not even share a range; and task 0 cannot know that
+   the others are done, so its commit would not mean what a commit means.
 5. **Overlap policy.** Whether to offer more than "the later commit fails" — for example skipping a
    run when the previous one is known to be alive.
+
+   *Decided: nothing more.* Knowing that a run is alive is the lease §3.6 declines. The failure of
+   the later commit names the job that committed, and the user guide points at what the platform
+   already gives: Dataflow refuses a job while another of the same name is running.
 6. **`waits` per cursor.** One `state.waits` for the whole state keeps the commit a single write. A
    pipeline with two sources feeding two unrelated sinks might want each cursor to wait on its own
    sink; that means one commit per cursor, or one store object per cursor.
+
+   *Decided: one `state.waits`.* Two unrelated flows are two configs. `cursors.<name>.waits` can be
+   added later without breaking a config that has none.
 7. **Helpers for `next`.** A position computed from `from` (§3.1) needs date arithmetic and a
    comparison with the clock: one step further only when that step is complete, the clock capped at
    a distance from `from`. Whether the template engine expresses these acceptably as it is, or the
    cursor should take them as parameters (a step, a maximum distance, a lag), is not settled, and no
    example of such a `next` has been run. It is tied to question 2: a fixed-step cursor whose next
    step is not complete yet has to leave the position where it is.
+
+   *Decided: functions, not parameters* (phase 2b). The template functions have no way today to add
+   to a position given as text nor to take the smaller of two, so of the computed positions only a
+   number plus one can be written (`${(from?number + 1)?c}`, tested in phase 2a). Two or three
+   functions are added and the examples of §3.7 run as tests; parameters on the cursor would fix a
+   shape before any such `next` has run.

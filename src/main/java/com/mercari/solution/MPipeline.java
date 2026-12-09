@@ -126,6 +126,12 @@ public class MPipeline {
                 }
                 report.append("  output ").append(entry.getKey()).append(": ").append(entry.getValue().getSchema()).append('\n');
             }
+            if(config.getState() != null) {
+                // read-only: the store was read when the config was loaded, and nothing is committed
+                for(final String line : config.getState().describe(config)) {
+                    report.append("  ").append(line).append('\n');
+                }
+            }
             // the deliverable of a dry run, printed once: the log goes to the same console, so logging it too
             // shows every line of the report twice (the feature transform prints its plan the same way)
             System.out.println(report);
@@ -199,6 +205,14 @@ public class MPipeline {
         final Set<String> controlOutputModuleNames = controlOutputModuleNames(config);
         final Map<String, String> sinkModules = sinkModules(config);
 
+        // the commit of system.state is a step like the others: built once what it waits on is built, and
+        // registered under its name so that another step can wait on it
+        final State state = config.getState();
+        checkState(pipeline, config, state, moduleNames);
+        if(state != null) {
+            moduleNames.add(State.NAME);
+        }
+
         final int size = moduleNames.size();
 
         try(final MErrorHandler errorHandler = MErrorHandler.createPipelineErrorHandler(pipeline, config)) {
@@ -208,6 +222,9 @@ public class MPipeline {
                 setResult(pipeline, config.getTransforms(), outputs, executedModuleNames, controlOutputModuleNames, sinkModules, errorHandler);
                 setResult(pipeline, config.getSinks(), outputs, executedModuleNames, controlOutputModuleNames, sinkModules, errorHandler);
                 setResult(pipeline, config.getActions(), outputs, executedModuleNames, controlOutputModuleNames, sinkModules, errorHandler);
+                if(state != null) {
+                    setStateResult(pipeline, config, state, outputs, executedModuleNames, sinkModules, moduleNames);
+                }
                 if(preOutputSize == executedModuleNames.size()) {
                     moduleNames.removeAll(executedModuleNames);
                     final String message = String.format("No input for modules: %s", String.join(",", moduleNames));
@@ -247,7 +264,8 @@ public class MPipeline {
             }
 
             // Add queue if wait not done.
-            final Set<String> waitNames = resolveWaitNames(moduleConfig, sinkModules, outputs, executedModuleNames);
+            final Set<String> waitNames = resolveWaitNames(
+                    moduleConfig.getName(), moduleConfig.getModule(), moduleConfig.getWaits(), sinkModules, outputs, executedModuleNames);
             if(waitNames == null || !outputs.keySet().containsAll(waitNames)) {
                 notDoneModules.add(moduleConfig);
                 continue;
@@ -352,33 +370,35 @@ public class MPipeline {
      * otherwise named one by one, so that a step meant to follow all the writes (a commit, a success
      * marker) does not miss a sink added later.
      */
-    static final String WAITS_ALL_SINKS = "sinks.*";
+    static final String WAITS_ALL_SINKS = State.WAITS_ALL_SINKS;
 
     /**
-     * The names a module waits on, with {@link #WAITS_ALL_SINKS} replaced by the sinks it stands
-     * for (the module itself excepted). Returns null while one of those sinks has not been built
-     * yet, so the caller re-queues the module.
+     * The names a step waits on, with {@link #WAITS_ALL_SINKS} replaced by the sinks it stands
+     * for (the step itself excepted). Returns null while one of those sinks has not been built
+     * yet, so the caller re-queues the step.
      * <p>
      * A sink that registers no result cannot be waited on, and the name does not quietly wait on
      * fewer sinks because of it: that is an error naming the sink.
      */
     private static Set<String> resolveWaitNames(
-            final ModuleConfig moduleConfig,
+            final String stepName,
+            final String stepModule,
+            final Set<String> waits,
             final Map<String, String> sinkModules,
             final Map<String, MCollection> outputs,
             final Set<String> executedModuleNames) {
 
-        if(!moduleConfig.getWaits().contains(WAITS_ALL_SINKS)) {
-            return moduleConfig.getWaits();
+        if(!waits.contains(WAITS_ALL_SINKS)) {
+            return waits;
         }
-        final Set<String> waitNames = new LinkedHashSet<>(moduleConfig.getWaits());
+        final Set<String> waitNames = new LinkedHashSet<>(waits);
         waitNames.remove(WAITS_ALL_SINKS);
 
         final List<String> sinkNames = sinkModules.keySet().stream()
-                .filter(name -> !name.equals(moduleConfig.getName()))
+                .filter(name -> !name.equals(stepName))
                 .toList();
         if(sinkNames.isEmpty()) {
-            throw new IllegalModuleException(moduleConfig.getName(), moduleConfig.getModule(),
+            throw new IllegalModuleException(stepName, stepModule,
                     "waits: " + WAITS_ALL_SINKS + " stands for every sink of the pipeline, and there is no"
                             + (sinkModules.isEmpty() ? "" : " other") + " sink to wait on");
         }
@@ -392,13 +412,146 @@ public class MPipeline {
                 .map(name -> name + " (module: " + sinkModules.get(name) + ")")
                 .toList();
         if(!withoutResult.isEmpty()) {
-            throw new IllegalModuleException(moduleConfig.getName(), moduleConfig.getModule(),
+            throw new IllegalModuleException(stepName, stepModule,
                     "waits: " + WAITS_ALL_SINKS + " cannot be used, because these sinks register no result to wait on: "
                             + String.join(", ", withoutResult)
                             + ". Name the sinks to wait on instead of " + WAITS_ALL_SINKS);
         }
         waitNames.addAll(sinkNames);
         return waitNames;
+    }
+
+    /**
+     * What can be told about {@code system.state} before anything is built: it is for a batch pipeline, its
+     * name is not taken, and every name of {@code state.waits} is a step of the pipeline. A step that waits
+     * on the commit of a state the config does not declare is told here too.
+     */
+    private static void checkState(
+            final Pipeline pipeline,
+            final Config config,
+            final State state,
+            final Set<String> moduleNames) {
+
+        if(state == null) {
+            // Without a state the name is not the commit's: a module called system.state, or one called system
+            // through a tagged output, registers it as it did before the name was reserved.
+            final boolean registered = moduleNames.stream()
+                    .anyMatch(name -> State.NAME.equals(name) || State.NAME.startsWith(name + "."));
+            if(registered) {
+                return;
+            }
+            final List<String> waiting = new ArrayList<>();
+            for(final List<? extends ModuleConfig> modules : List.of(
+                    config.getSources(), config.getTransforms(), config.getSinks(), config.getActions())) {
+                modules.stream()
+                        .filter(Objects::nonNull)
+                        .filter(c -> c.getIgnore() == null || !c.getIgnore())
+                        .filter(c -> c.getWaits().contains(State.NAME))
+                        .forEach(c -> waiting.add(c.getName()));
+            }
+            if(!waiting.isEmpty()) {
+                throw new IllegalModuleException("", "pipeline", "waits: " + State.NAME + " is the commit of"
+                        + " system.state, which this config does not declare. Steps waiting on it: " + String.join(", ", waiting));
+            }
+            return;
+        }
+        if(moduleNames.contains(State.NAME)) {
+            throw new IllegalModuleException(State.NAME, STATE_MODULE,
+                    "the name " + State.NAME + " is the commit of system.state: rename the module of that name");
+        }
+        if(OptionUtil.isStreaming(pipeline.getOptions())) {
+            throw new IllegalModuleException(State.NAME, STATE_MODULE,
+                    "system.state is for batch pipelines: its range is fixed when the config is loaded and its"
+                            + " commit fires once, when the steps it waits on have completed. A streaming job keeps its"
+                            + " position in the runner's checkpoints");
+        }
+        final List<String> unknown = new ArrayList<>();
+        for(final String wait : state.getWaits()) {
+            if(!WAITS_ALL_SINKS.equals(wait) && State.owner(wait, moduleNames) == null) {
+                unknown.add(wait);
+            }
+        }
+        if(!unknown.isEmpty()) {
+            throw new IllegalModuleException(State.NAME, STATE_MODULE,
+                    "system.state.waits names no step of this pipeline (a module that is not ignored): "
+                            + String.join(", ", unknown));
+        }
+    }
+
+    private static final String STATE_MODULE = "state";
+
+    /**
+     * Builds the commit of {@code system.state} once every step {@code state.waits} names is built, gated on
+     * their results, and registers its own result under {@link State#NAME}. Does nothing while one of them is
+     * not built yet. A named step that registers no result is an error naming it, as in a module's waits.
+     */
+    private static void setStateResult(
+            final Pipeline pipeline,
+            final Config config,
+            final State state,
+            final Map<String, MCollection> outputs,
+            final Set<String> executedModuleNames,
+            final Map<String, String> sinkModules,
+            final Set<String> moduleNames) {
+
+        if(executedModuleNames.contains(State.NAME)) {
+            return;
+        }
+        final Set<String> waitNames = resolveWaitNames(
+                State.NAME, STATE_MODULE, new LinkedHashSet<>(state.getWaits()), sinkModules, outputs, executedModuleNames);
+        if(waitNames == null) {
+            return;
+        }
+        final List<String> withoutResult = new ArrayList<>();
+        for(final String waitName : waitNames) {
+            if(!executedModuleNames.contains(State.owner(waitName, moduleNames))) {
+                return;
+            }
+            if(!outputs.containsKey(waitName)) {
+                withoutResult.add(waitName);
+            }
+        }
+        if(!withoutResult.isEmpty()) {
+            throw new IllegalModuleException(State.NAME, STATE_MODULE,
+                    "system.state.waits: these register no result to wait on: " + String.join(", ", withoutResult)
+                            + ". The commit cannot tell when they have completed: name a step that registers a result");
+        }
+        final List<PCollection<?>> waits = new ArrayList<>();
+        for(final String waitName : waitNames) {
+            final MCollection wait = outputs.get(waitName);
+            if(PCollection.IsBounded.UNBOUNDED.equals(wait.isBounded())) {
+                throw new IllegalModuleException(State.NAME, STATE_MODULE,
+                        "system.state is for batch pipelines: " + waitName + " never completes (it is unbounded), so"
+                                + " the commit would never fire");
+            }
+            waits.add(wait.getCollection());
+        }
+
+        final PCollection<MElement> result = pipeline.begin()
+                .apply(State.NAME, new StateCommit(state, pipeline.getOptions().getJobName(), waits));
+        outputs.putAll(MCollectionTuple
+                .of(result, StateCommit.createOutputSchema())
+                .withSource(State.NAME)
+                .asCollectionMap());
+        executedModuleNames.add(State.NAME);
+
+        // "the positions moved" means "the data reached the steps below", not "the job succeeded": said on every
+        // assembly, so that a destination left out of state.waits does not go unnoticed
+        final State.Coverage coverage = state.coverage(config);
+        for(final Map.Entry<String, State.Range> entry : state.getCursors().entrySet()) {
+            LOG.info("{}: cursor {} from {} until {}{}", State.NAME, entry.getKey(), entry.getValue().from(),
+                    entry.getValue().until(), entry.getValue().moved() ? "" : " (empty range)");
+        }
+        LOG.info("{}: the commit to {} waits for: {}", State.NAME, state.getStore(), String.join(", ", coverage.waited()));
+        if(!coverage.notWaited().isEmpty()) {
+            LOG.info("{}: the commit does not wait for: {}. These can fail after the positions moved",
+                    State.NAME, String.join(", ", coverage.notWaited()));
+        }
+        if(!coverage.routing().isEmpty()) {
+            LOG.warn("{}: these steps the commit waits for are declared failFast: false: {}. A record they give up on"
+                            + " goes to the failure sinks while the positions move on: it is not read again by the next run",
+                    State.NAME, String.join(", ", coverage.routing()));
+        }
     }
 
     /** The sinks the pipeline builds (name to module), in the order of the config. */
@@ -426,6 +579,10 @@ public class MPipeline {
                 .filter(Objects::nonNull)
                 .map(SinkConfig::getName)
                 .collect(Collectors.toSet()));
+        if(config.getState() != null) {
+            // the result of the commit is the envelope record of an action
+            names.add(State.NAME);
+        }
         return names;
     }
 

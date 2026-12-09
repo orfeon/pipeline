@@ -82,17 +82,8 @@ public final class ArgsEnv {
             return null;
         }
         for(final String name : TASK_COUNT_NAMES) {
-            final String value = env.get(name);
-            if(value == null) {
-                continue;
-            }
-            final int count;
-            try {
-                count = Integer.parseInt(value.strip());
-            } catch (final NumberFormatException e) {
-                continue;
-            }
-            if(count > 1) {
+            final Integer count = taskCount(env, name);
+            if(count != null && count > 1) {
                 return "This process is one of " + count + " tasks (" + name + "=" + count + ") and its config reads no"
                         + " environment variable: every task runs the same pipeline on the same input. Unless the tasks"
                         + " are meant to compete for the same input (a queue), make the config select a part per task with"
@@ -102,6 +93,36 @@ public final class ArgsEnv {
             }
         }
         return null;
+    }
+
+    /**
+     * How many tasks the job of this process runs, as its platform tells it. Null when no platform variable
+     * says: a process that is not a task of such a job.
+     */
+    static Integer taskCount(final Map<String, String> env) {
+        if(env == null) {
+            return null;
+        }
+        Integer tasks = null;
+        for(final String name : TASK_COUNT_NAMES) {
+            final Integer count = taskCount(env, name);
+            if(count != null && (tasks == null || count > tasks)) {
+                tasks = count;
+            }
+        }
+        return tasks;
+    }
+
+    private static Integer taskCount(final Map<String, String> env, final String name) {
+        final String value = env.get(name);
+        if(value == null) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(value.strip());
+        } catch (final NumberFormatException e) {
+            return null;
+        }
     }
 
     public static boolean isReadable(final String name) {
