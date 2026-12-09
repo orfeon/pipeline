@@ -94,10 +94,10 @@ None of these is checked for you.
    Use an upsert for a database sink. A write that accumulates (`ADD_TO_CELL`, an append to a table without
    deduplication) does not fit this pattern.
 2. **A failed record has to fail the job.** A record routed to a dead letter leaves the job successful:
-   `commit` fires and that row is never read again. So set no `failFast: false` on the modules of the flow
-   (unset, it is `true` in batch), and if `system.failure` has `sinks` with `union: true`, set
-   `system.failure.failFast: true` as well: without it the pipeline-wide error handler is attached to the
-   IOs themselves, and a write they give up on goes to the dead letter although every module is fail-fast.
+   `commit` fires and that row is never read again. So set no `failFast: false`, on the modules of the flow
+   or in `system.failure` (the modules inherit it; unset in both places, a module's `failFast` is `true` in
+   batch). A fail-fast module fails the job on a write its IO gives up on as well, whatever failure sinks
+   `system.failure` declares: only a module whose `failFast` is `false` routes records to them.
 3. **The commit waits on every sink that receives the data.** `waits: [sinks.*]` says so and keeps saying so
    when a sink is added. It is refused when a sink cannot be waited on (see
    [which sinks can](README.md#waiting-on-a-sink-waits)): name the sinks to wait on in that case, knowing that
