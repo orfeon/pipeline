@@ -264,7 +264,8 @@ server test (`mvn test -Pserver -Djib.skip=true -Dtest=DocSectionsTest`), which 
   [feature-dsl.md](docs/design/feature-dsl.md), [feature-engine.md](docs/design/feature-engine.md),
   [screen-dsl.md](docs/design/screen-dsl.md) / [screen-engine.md](docs/design/screen-engine.md) (the `screen` transform),
   [evaluation-dsl.md](docs/design/evaluation-dsl.md) / [evaluation-engine.md](docs/design/evaluation-engine.md) (the `evaluation` transform),
-  [profile-dsl.md](docs/design/profile-dsl.md) / [profile-engine.md](docs/design/profile-engine.md) (the `profile` transform — stage 1 implemented, in `util/pipeline/profile/`).
+  [profile-dsl.md](docs/design/profile-dsl.md) / [profile-engine.md](docs/design/profile-engine.md) (the `profile` transform — stage 1 implemented, in `util/pipeline/profile/`),
+  [incremental-state.md](docs/design/incremental-state.md) (incremental batch position / `system.state` — proposal, not implemented).
   New design documents go here, not in `docs/developer/`.
 - `docs/images/` — images referenced by the root README.
 - `examples/` — runnable example configs (`examples/README.md` indexes them by use case).
