@@ -129,17 +129,16 @@ Each of these is easy to miss and none is checked for the author:
    output, so `waits: [to_bigtable]` cannot be resolved and assembly fails with
    `No input for modules: commit`.
 2. **A failed record has to fail the job.** A record that goes to the dead letter instead leaves the
-   job successful: `commit` fires and that row is never read again. There are two ways there, and
-   leaving `failFast` unset closes only the first:
-   - a module with `failFast: false`, set on the module or inherited from `system.failure.failFast`
-     (unset, a module's `failFast` is `true` in batch);
-   - the pipeline-wide error handler, attached to the IOs themselves (`BigtableIO.Write`, the
-     BigQuery read) whenever `system.failure` has `sinks` and `union: true` and
-     `system.failure.failFast` is not explicitly `true` — an unset value counts as `false` there. A
-     mutation the IO gives up on is then routed to the dead letter although every module is fail-fast.
+   job successful: `commit` fires and that row is never read again. The only way there is a module
+   whose `failFast` is `false`, set on the module or inherited from `system.failure.failFast`
+   (unset in both places, a module's `failFast` is `true` in batch). Such a module routes the
+   records its own steps reject, and it hands an error handler to its IOs as well (`BigtableIO.Write`,
+   the BigQuery read), so a mutation the IO gives up on goes the same way: to the pipeline-wide
+   handler when `system.failure` has `sinks` and `union: true`, else to the module's failure sinks,
+   else to a handler that only logs the record. A fail-fast module hands its IOs no handler
+   (`Module.expand`), whatever `system.failure` declares, and the job fails.
 
-   So: `system.failure.failFast: true`, or no unioned failure sinks, and no module with
-   `failFast: false`.
+   So: no `failFast: false`, on a module of the flow or in `system.failure`.
 3. **Writes that tolerate a replay.** The default `timestampType: server` adds a cell version per
    replay, and lets an older overlapping run overwrite newer values. A mutation that accumulates
    (`ADD_TO_CELL`) cannot be used with this pattern.
@@ -250,7 +249,9 @@ sinks:
 
 `${state.<name>.from}` is the last committed position (or `initial`), `${state.<name>.until}` the
 evaluated `next`. Both are substituted over the config text as `${args.*}` are, so the source sees
-two literals.
+two literals. A position read from the store is a value the config does not author, as the content
+`utils.storage` reads is, and it is held to the same rules (§4.2): one plain value
+(`Config.isPlainArgText`), at most 4096 bytes, refused without being quoted in the error.
 
 The `next` template can read the cursor's own committed position as `from`, next to everything an
 args value can read. A position can therefore be computed from the previous one and not only from
@@ -300,9 +301,11 @@ A small JSON object:
 ```
 
 Cloud Storage first: it has the generation precondition the commit needs, and it does not depend on
-the kind of source, so the same block serves a Spanner or JDBC increment. A local path is supported
-for tests. Optionally each commit also writes one object under `<store>.history/` (range, job name,
-commit time) so that an outage can be reconstructed afterwards.
+the kind of source, so the same block serves a Spanner or JDBC increment. A local path is refused
+in `state.store`, for the reason given in §4.2: validation and dry run read the store (§3.5), and
+the process doing so may be a server evaluating a config it did not author. Tests replace the store
+in code, not through a path a config can name. Optionally each commit also writes one object under
+`<store>.history/` (range, job name, commit time) so that an outage can be reconstructed afterwards.
 
 ### 3.4 Commit semantics
 
@@ -315,9 +318,10 @@ commit time) so that an outage can be reconstructed afterwards.
   reports success.
 - **No commit over failure records.** By default the step refuses to commit when a record was routed
   to a failure sink by one of the named steps or by a step upstream of them, which closes condition
-  2 of §2.3. A record an IO routes through the pipeline-wide error handler is counted whichever step
-  it came from, until it can be attributed to one (§7-3). An opt-out exists for pipelines whose dead
-  letter is replayed by other means.
+  2 of §2.3. Only a module whose `failFast` is `false` routes records, so the guard has nothing to
+  count in a pipeline without one. A record such a module's IO routes through the pipeline-wide
+  error handler is counted whichever step it came from, until it can be attributed to one (§7-3). An
+  opt-out exists for pipelines whose dead letter is replayed by other means.
 - **Monotonic.** `until` earlier than `from` fails the load, before anything runs.
 
 Against §2.3 this leaves the author with three things. Condition 4 stays, as a declared choice
@@ -562,7 +566,8 @@ resolved at load (§3.2, §4.2) nothing needs it.
    of the named steps and of the steps upstream of them. How that is wired through `MErrorHandler`
    is not designed yet, and neither is the attribution of a record an IO routed through the
    pipeline-wide handler: until it has one, such a record blocks the commit whichever step it came
-   from.
+   from. Only the modules whose `failFast` is `false` are concerned: the handler does not reach the
+   IOs of a fail-fast module (§2.3-2).
 4. **Jobs split into tasks.** Tasks that share a config and args (Cloud Batch, a Cloud Run job with
    several tasks) would each commit, and all but one would fail the precondition. Reject
    `system.state` when the task count is above one, or commit from task 0 only?
