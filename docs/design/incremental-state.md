@@ -4,7 +4,7 @@ Status: **Implemented** for the building blocks of §4 — phase 0 (§4.1, first
 (§4.2 – §4.4) in #317 — and for `system.state` (§3): load, substitution, the commit step,
 compare-and-set, run-id idempotence, dry run (phase 2a, #318), the functions for a `next` computed
 from `from` and `onEmpty: skip` (phase 2b, #319), the failure-record guard and `commit: false`
-(phase 3). What stays a **proposal** — the history objects and the launch overrides among it — is
+(phase 3, #320). What stays a **proposal** — the history objects and the launch overrides among it — is
 listed as deferred in §6. The user guide is `server/docs/incremental.md`. §2 describes what the
 code allowed before these changes; it was derived by reading the code, and its example config has
 not been run end to end.
@@ -646,7 +646,7 @@ resolved at load (§3.2, §4.2) nothing needs it.
 | 1 | §4.2 and §4.4 (including how the generation read at load reaches the action), then §4.3: the manual pattern becomes short and gets a literal lower bound. User docs for the pattern. Implemented in #317. |
 | 2a | `system.state` on Cloud Storage: load, `next` reading `from`, substitution, the commit step gated on `state.waits`, the list of steps it does not wait for, compare-and-set, run-id idempotence, dry run. With the decisions of §7: cursor types, an empty range that commits nothing, the refusal of jobs split into tasks, the warning on `failFast: false`. Implemented in #318. |
 | 2b | Functions for a `next` computed from `from` (date arithmetic, the smaller of two positions), `onEmpty: skip`, and the examples of §3.7 run as tests (§7-2, §7-7). Implemented in #319. |
-| 3 | The failure-record guard, `commit: false`, the range in the Pipeline Builder and the launch response. Implemented. |
+| 3 | The failure-record guard, `commit: false`, the range in the Pipeline Builder and the launch response. Implemented in #320. |
 | deferred | The history objects (§3.3) and the launch overrides (§3.5), taken out of phase 3: neither closes a gap the pattern leaves open, and both can be had by other means for now. Per-source `incremental`; values taken from step outputs and data-derived positions (§3.6); the load-time query lookup (§4.2); polling sources in streaming, with the store object shared (§3.6); a lease at launch; stores other than Cloud Storage. |
 
 ## 7. Open questions
