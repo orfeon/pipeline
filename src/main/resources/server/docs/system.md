@@ -190,7 +190,7 @@ what a run does, what happens on a failure or an overlap, and what the config ha
 | waits | Array<String\> | required | The steps (sinks or actions) whose completion commits the positions; `sinks.*` for every sink. No default. |
 | onEmpty | Enum | optional | What a run does when no cursor moved (every range is empty): `run` (default; the pipeline runs over the empty ranges and nothing is stored) or `skip` (the run does nothing: no module is built). |
 | onFailures | Enum | optional | What the commit does when a step it covers sent records to the failure sinks (only a step with `failFast: false` does): `refuse` (default; the positions are not stored and the job fails) or `commit` (they are stored all the same, for a dead letter that is replayed by other means). |
-| commit | Boolean | optional | `false`: the run reads the positions, takes the ranges and stores none (the commit step completes without writing). Default `true`. |
+| commit | Boolean | optional | `false`: the run reads the positions, takes the ranges and stores none (the commit step completes without writing). Default `true`. Given through an arg (`"${args.commit}"`), the value is `true` or `false`: anything else is refused. |
 | cursors | Map<String,Cursor\> | required | The positions, by name. A name holds letters, digits and `_`. |
 
 Cursor:
@@ -238,6 +238,7 @@ sources:
   the step fails and the job with it.
 - A record that a step the commit covers sent to the failure sinks did not reach its destination, and the next
   run would not read it again: the commit then refuses and the job fails, unless `onFailures` is `commit`.
+  The commit counts those records; it does not wait for the failure sinks to have written them.
 - A position is one plain value: at most 4096 bytes, of the cursor's type, and none of `$ # { } < ' " \`.
   One read from the store that is not is refused, and is not shown in the error. The object holds at most
   65536 bytes: positions that would not fit together are refused when the config is loaded.

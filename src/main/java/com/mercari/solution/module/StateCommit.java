@@ -15,12 +15,14 @@ import org.apache.beam.sdk.transforms.ParDo;
 import org.apache.beam.sdk.transforms.View;
 import org.apache.beam.sdk.transforms.Wait;
 import org.apache.beam.sdk.transforms.errorhandling.BadRecord;
+import org.apache.beam.sdk.transforms.windowing.DefaultTrigger;
 import org.apache.beam.sdk.transforms.windowing.GlobalWindows;
 import org.apache.beam.sdk.transforms.windowing.Window;
 import org.apache.beam.sdk.values.PBegin;
 import org.apache.beam.sdk.values.PCollection;
 import org.apache.beam.sdk.values.PCollectionList;
 import org.apache.beam.sdk.values.PCollectionView;
+import org.joda.time.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -133,8 +135,13 @@ public class StateCommit extends PTransform<PBegin, PCollection<MElement>> {
                 steps.add(collection
                         .apply(name, ParDo.of(new StepNameDoFn(entry.getKey())))
                         .setCoder(StringUtf8Coder.of())
-                        // counted once, at the end, whatever windows the step works in
-                        .apply(name + ".Global", Window.into(new GlobalWindows())));
+                        // Counted once, at the end, whatever windows and trigger the step works in. A trigger
+                        // is kept by a change of windows: left as it is, collections of different steps could
+                        // not be flattened, and one that fires more than once would count a step in pieces.
+                        .apply(name + ".Global", Window.<String>into(new GlobalWindows())
+                                .triggering(DefaultTrigger.of())
+                                .discardingFiredPanes()
+                                .withAllowedLateness(Duration.ZERO)));
             }
         }
         if(steps.isEmpty()) {

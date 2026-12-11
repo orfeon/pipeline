@@ -47,7 +47,9 @@ public class StateConfig implements Serializable {
     private List<String> waits;
     private String onEmpty;
     private String onFailures;
-    private Boolean commit;
+    // text, not a Boolean: it is given through an arg (commit: "${args.commit}"), and a Boolean would read
+    // anything that is not "true" as false without a word
+    private String commit;
     private LinkedHashMap<String, Cursor> cursors;
 
     public String getStore() {
@@ -65,7 +67,7 @@ public class StateConfig implements Serializable {
 
     /** False when a run reads the positions and stores none: a rehearsal, a range taken from a scratch store. */
     public boolean commits() {
-        return !Boolean.FALSE.equals(commit);
+        return commit == null || !"false".equals(commit.strip());
     }
 
     /** True when the positions are committed although a covered step routed records to the failure sinks. */
@@ -190,6 +192,10 @@ public class StateConfig implements Serializable {
 
         if(onEmpty != null && !ON_EMPTY_RUN.equals(onEmpty) && !ON_EMPTY_SKIP.equals(onEmpty)) {
             errorMessages.add("system.state.onEmpty must be run or skip: " + onEmpty);
+        }
+
+        if(commit != null && !"true".equals(commit.strip()) && !"false".equals(commit.strip())) {
+            errorMessages.add("system.state.commit must be true or false: " + commit);
         }
 
         if(onFailures != null && !ON_FAILURES_REFUSE.equals(onFailures) && !ON_FAILURES_COMMIT.equals(onFailures)) {

@@ -628,11 +628,13 @@ public class MPipeline {
         if(!failures.isEmpty() && state.commitsOverFailures()) {
             LOG.warn("{}: these steps the commit covers route records to the failure sinks: {}. onFailures is commit:"
                             + " a record they give up on goes to the failure sinks while the positions move on, and it"
-                            + " is not read again by the next run",
+                            + " is not read again by the next run. The commit does not wait for the failure sinks to"
+                            + " have written it",
                     State.NAME, String.join(", ", failures.keySet()));
         } else if(!failures.isEmpty()) {
             LOG.info("{}: these steps the commit covers route records to the failure sinks: {}. When one of them"
-                            + " gives up on a record, the positions are not committed and the job fails",
+                            + " gives up on a record, the positions are not committed and the job fails, whether or"
+                            + " not the failure sinks have written the record by then",
                     State.NAME, String.join(", ", failures.keySet()));
         }
     }

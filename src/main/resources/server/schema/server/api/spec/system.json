@@ -163,7 +163,7 @@
             "string"
           ],
           "title": "Commit",
-          "description": "false: the run reads the positions, takes the ranges and stores none. Default true."
+          "description": "false: the run reads the positions, takes the ranges and stores none. Default true. As text (given through an arg) it is true or false: anything else is refused."
         },
         "cursors": {
           "type": "object",

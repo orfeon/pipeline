@@ -123,13 +123,23 @@ system.state: the positions were not committed. 3 records were routed to the fai
 the commit covers (parse: 1, to_bigtable: 2): ...
 ```
 
-The records are in the failure sinks all the same, and what the other steps wrote stays written.
+What the other steps wrote stays written.
 
 - A step that is not covered is not counted: its failure records do not hold the position back.
 - A fail-fast module (the default in batch) sends nothing there: it fails the job itself.
+- **The commit counts the records, and does not wait for the failure sinks to write them.** When it
+  refuses, the job can stop before they have: the count in the message says how many records there were,
+  and the next run meets them again.
 - **`onFailures: commit`** stores the positions although records were sent to the failure sinks. It is for
   a pipeline whose dead letter is replayed by other means; the count is then logged as a warning and written
-  in the result of the commit (`payload.failures`).
+  in the result of the commit (`payload.failures`). Since the commit does not wait for the failure sinks, a
+  failure sink that fails after the positions moved leaves its records in neither place: the job fails, and
+  `payload.failures` of the commit and the log are what is left of them. Give such a pipeline failure sinks
+  that are at least as dependable as its destinations.
+- **Only what a module sends to the failure sinks is counted.** A module that drops a record in another way
+  is not seen. One case is known: a fail-fast `bigquery` sink with a Storage Write API method does not fail
+  the job on a row BigQuery rejects. It logs the row (`Failed to write record`) and goes on, and the
+  position moves on over it.
 
 ```yaml
 system:
@@ -249,8 +259,9 @@ None of these is checked for you.
    or in `system.failure` (the modules inherit it; unset in both places, a module's `failFast` is `true` in
    batch). A fail-fast module fails the job on a write its IO gives up on as well, whatever failure sinks
    `system.failure` declares: only a module whose `failFast` is `false` routes records to them. With
-   `system.state` this one is checked: the commit refuses when a step it covers sent a record to the failure
-   sinks ([above](#records-sent-to-the-failure-sinks)). By hand, with the building blocks, it is not.
+   `system.state` this one is checked for what the modules send to the failure sinks: the commit refuses
+   when a step it covers sent a record there ([above](#records-sent-to-the-failure-sinks), with the case it
+   does not see). By hand, with the building blocks, it is not.
 3. **Every step that has to receive the data is named in `state.waits`**, or is upstream of a named one
    ([above](#what-the-commit-covers)).
 4. **A boundary column that does not go back in time.** A row whose `updated_at` is before `until` but which

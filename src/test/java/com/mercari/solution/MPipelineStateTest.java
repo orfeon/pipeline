@@ -9,9 +9,18 @@ import com.mercari.solution.module.MElement;
 import com.mercari.solution.module.StateCommit;
 import com.mercari.solution.module.action.ActionResult;
 import com.mercari.solution.util.cloud.VersionedObjectStore;
+import org.apache.beam.sdk.coders.Coder;
 import org.apache.beam.sdk.options.StreamingOptions;
 import org.apache.beam.sdk.testing.PAssert;
 import org.apache.beam.sdk.testing.TestPipeline;
+import org.apache.beam.sdk.transforms.Create;
+import org.apache.beam.sdk.transforms.errorhandling.BadRecord;
+import org.apache.beam.sdk.transforms.windowing.AfterPane;
+import org.apache.beam.sdk.transforms.windowing.FixedWindows;
+import org.apache.beam.sdk.transforms.windowing.Repeatedly;
+import org.apache.beam.sdk.transforms.windowing.Window;
+import org.apache.beam.sdk.values.PCollection;
+import org.joda.time.Duration;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -602,11 +611,11 @@ public class MPipelineStateTest {
     }
 
     /**
-     * A covered step that hands the handler to a Beam IO (a storage sink that is not fail-fast): what the IO
-     * would route is counted as the step's, and a run in which it routes nothing commits.
+     * A covered sink that is not fail-fast hands the handler to its Beam IO, which adds a failure collection of
+     * its own: the commit counts it, and a run in which nothing is routed commits.
      */
     @Test
-    public void testAStepWhoseIoRoutesFailuresIsCounted() throws Exception {
+    public void testACoveredSinkThatIsNotFailFastCommitsWhenNothingIsRouted() throws Exception {
         final String name = "failures-io";
         cleanDir(name);
         final String configYaml = config(name, "out", "2026-02-01T00:00:00Z")
@@ -614,6 +623,78 @@ public class MPipelineStateTest {
         run(Config.load(configYaml), "DONE");
         assertWritten(name, "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z");
         Assertions.assertEquals("2026-02-01T00:00:00Z", stored(name).getAsJsonObject("cursors").get("window").getAsString());
+    }
+
+    /**
+     * The failure sinks of the pipeline (system.failure with union): every module routes through the one
+     * handler of the pipeline, and a record is still counted under the step that gave up on it.
+     */
+    @Test
+    public void testFailuresRoutedThroughTheFailureSinksOfThePipeline() throws Exception {
+        final String name = "failures-union";
+        cleanDir(name);
+        final String configYaml = (config(name, "out, check", "2026-02-01T00:00:00Z") + ROUTING_CHECK)
+                .replace("system:\n", """
+                        system:
+                          failure:
+                            failFast: false
+                            union: true
+                            sinks:
+                              - name: dead_letter
+                                module: storage
+                                parameters:
+                                  output: %s/%s/dead_letter/failed
+                                  format: json
+                                  suffix: .json
+                                  numShards: 1
+                        """.formatted(BASE_DIR, name));
+
+        final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        MPipeline.apply(pipeline, Config.load(configYaml));
+        final String messages = messages(Assertions.assertThrows(RuntimeException.class, () -> pipeline.run().waitUntilFinish()));
+        Assertions.assertTrue(messages.contains("1 record was routed to the failure sinks by the steps the commit covers (check: 1)"), messages);
+        Assertions.assertNull(stored(name));
+
+        // nothing routed: the sink, which is not fail-fast here either, and the check go through, and the run commits
+        cleanDir(name);
+        run(Config.load(configYaml.replace("fail: true", "fail: false")), "DONE");
+        Assertions.assertEquals("2026-02-01T00:00:00Z", stored(name).getAsJsonObject("cursors").get("window").getAsString());
+    }
+
+    private static BadRecord bad(final String record) {
+        return BadRecord.builder()
+                .setRecord(BadRecord.Record.builder().setHumanReadableJsonRecord(record).build())
+                .setFailure(BadRecord.Failure.builder().setDescription("given up on").build())
+                .build();
+    }
+
+    /**
+     * Covered steps that work in windows and under triggers of their own: their failure records are counted
+     * together all the same, once each, whatever the step fires on.
+     */
+    @Test
+    public void testFailuresOfStepsWithTriggersOfTheirOwn() throws Exception {
+        final String name = "failures-triggers";
+        cleanDir(name);
+        final Config config = Config.load(config(name, "out", "2026-02-01T00:00:00Z"));
+
+        final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        final Coder<BadRecord> coder = BadRecord.getCoder(pipeline);
+        final PCollection<BadRecord> plain = pipeline
+                .apply("Plain", Create.of(bad("a"), bad("b")).withCoder(coder));
+        final PCollection<BadRecord> triggered = pipeline
+                .apply("Triggered", Create.of(bad("c"), bad("d"), bad("e")).withCoder(coder))
+                .apply("Windowed", Window.<BadRecord>into(FixedWindows.of(Duration.standardMinutes(1)))
+                        .triggering(Repeatedly.forever(AfterPane.elementCountAtLeast(1)))
+                        .discardingFiredPanes()
+                        .withAllowedLateness(Duration.ZERO));
+
+        pipeline.begin().apply(State.NAME, new StateCommit(config.getState(), "job", List.of(),
+                Map.of("first", List.of(plain), "second", List.of(triggered))));
+        final String messages = messages(Assertions.assertThrows(RuntimeException.class, () -> pipeline.run().waitUntilFinish()));
+        Assertions.assertTrue(messages.contains("5 records were routed to the failure sinks by the steps the commit covers"
+                + " (first: 2, second: 3)"), messages);
+        Assertions.assertNull(stored(name));
     }
 
 }

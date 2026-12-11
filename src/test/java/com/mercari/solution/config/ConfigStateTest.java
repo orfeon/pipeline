@@ -687,6 +687,10 @@ public class ConfigStateTest {
         return Config.parse(config, null, Config.Format.yaml, args, Map.of());
     }
 
+    private static String failure(final String config, final Map<String, String> args) {
+        return messages(Assertions.assertThrows(RuntimeException.class, () -> parse(config, args)));
+    }
+
     /** What the declaration says about the commit: whether the run commits, and what it does over failure records. */
     @Test
     public void testCommitAndOnFailures() {
@@ -714,6 +718,14 @@ public class ConfigStateTest {
         final String byArg = config.replace("    waits: [out]\n", "    waits: [out]\n    commit: \"${args.commit}\"\n");
         Assertions.assertFalse(parse(byArg, Map.of("commit", "false")).getState().commits());
         Assertions.assertTrue(parse(byArg, Map.of("commit", "true")).getState().commits());
+        // a value that is neither is not read as one of them: a run that silently never commits takes the
+        // same range, and a longer one, every time
+        for(final String value : List.of("yes", "1", "False", "")) {
+            Assertions.assertTrue(failure(byArg, Map.of("commit", value))
+                    .contains("system.state.commit must be true or false: " + value), value);
+        }
+        Assertions.assertTrue(failure(config.replace("    waits: [out]\n", "    waits: [out]\n    commit: 0\n"))
+                .contains("system.state.commit must be true or false: 0"));
 
         Assertions.assertTrue(failure(config.replace("    waits: [out]\n", "    waits: [out]\n    onFailures: ignore\n"))
                 .contains("system.state.onFailures must be refuse or commit: ignore"));

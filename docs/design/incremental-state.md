@@ -392,6 +392,15 @@ commit` is the opt-out; the count is then logged as a warning and written in the
 commit (`payload.failures`). The count is a side input of the commit step, so the step waits for
 the failure collections as it waits for the results. A step outside the coverage is not counted.
 
+Two limits of the guard. It counts the records and does not wait for the failure sinks to write
+them: those are wired when the handler of the pipeline is closed, after every step is built, the
+commit included, so making the commit wait for them means changing the order of the assembly.
+With `onFailures: commit` a failure sink that fails after the commit therefore leaves its records
+in neither place; with `refuse` the job can stop before they are written, and the next run meets
+them again. And it sees only what goes through `MErrorHandler`: a module that drops a record in
+another way is not counted (known: the fail-fast `bigquery` sink with a Storage Write API method,
+which logs the rows BigQuery rejects and goes on).
+
 Against §2.3 this leaves the author with three things. Condition 4 stays, as a declared choice
 instead of an omission that goes unnoticed: `state.waits` names every step that has to receive the
 data. The other two the framework can neither take away nor check: sinks that tolerate a replay, and
