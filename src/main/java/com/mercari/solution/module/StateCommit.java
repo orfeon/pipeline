@@ -6,20 +6,30 @@ import com.mercari.solution.module.action.ActionResult;
 import com.mercari.solution.util.cloud.VersionedObjectStore;
 import com.mercari.solution.util.coder.ElementCoder;
 import org.apache.beam.sdk.coders.StringUtf8Coder;
+import org.apache.beam.sdk.transforms.Count;
 import org.apache.beam.sdk.transforms.Create;
 import org.apache.beam.sdk.transforms.DoFn;
+import org.apache.beam.sdk.transforms.Flatten;
 import org.apache.beam.sdk.transforms.PTransform;
 import org.apache.beam.sdk.transforms.ParDo;
+import org.apache.beam.sdk.transforms.View;
 import org.apache.beam.sdk.transforms.Wait;
+import org.apache.beam.sdk.transforms.errorhandling.BadRecord;
+import org.apache.beam.sdk.transforms.windowing.GlobalWindows;
+import org.apache.beam.sdk.transforms.windowing.Window;
 import org.apache.beam.sdk.values.PBegin;
 import org.apache.beam.sdk.values.PCollection;
+import org.apache.beam.sdk.values.PCollectionList;
+import org.apache.beam.sdk.values.PCollectionView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * The step that commits the positions of {@code system.state} (docs/design/incremental-state.md §3.2, §3.4):
@@ -39,8 +49,12 @@ import java.util.Map;
  *       (a retried request, a retried bundle). Nothing is written ({@code state: DONE}).</li>
  *   <li>It is not, and holds another run: that run committed while this one was running. The step fails and
  *       the job with it; the position neither moves back nor skips a range.</li>
- *   <li>No cursor moved (every range is empty): nothing is written ({@code state: SKIPPED}), so that the
- *       object's generation changes only when a position does.</li>
+ *   <li>A step the commit covers routed records to the failure sinks: the step fails and the job with it,
+ *       unless the state says {@code onFailures: commit}. Those records did not reach their destination, and
+ *       the next run would not read them again.</li>
+ *   <li>No cursor moved (every range is empty), or the state does not commit ({@code commit: false}): nothing
+ *       is written ({@code state: SKIPPED}), so that the object's generation changes only when a position
+ *       does.</li>
  * </ul>
  * A failed commit always fails the job: there is no {@code failFast: false} for it.
  */
@@ -58,11 +72,23 @@ public class StateCommit extends PTransform<PBegin, PCollection<MElement>> {
     private final State state;
     private final String jobName;
     private final transient List<PCollection<?>> waits;
+    private final transient Map<String, List<PCollection<BadRecord>>> failures;
 
-    public StateCommit(final State state, final String jobName, final List<PCollection<?>> waits) {
+    /**
+     * @param waits    the results of the steps {@code state.waits} names
+     * @param failures the collections of failure records routed by the steps the commit covers (the named
+     *                 ones and those upstream of them), by step name; empty when none of them routes any
+     */
+    public StateCommit(
+            final State state,
+            final String jobName,
+            final List<PCollection<?>> waits,
+            final Map<String, List<PCollection<BadRecord>>> failures) {
+
         this.state = state;
         this.jobName = jobName;
         this.waits = waits;
+        this.failures = failures;
     }
 
     public static Schema createOutputSchema() {
@@ -83,21 +109,94 @@ public class StateCommit extends PTransform<PBegin, PCollection<MElement>> {
                     .apply("Wait", Wait.on(waits))
                     .setCoder(ElementCoder.of(seedSchema));
         }
+
+        // The records the covered steps gave up on, counted by step. As a side input, the count is complete
+        // before the commit runs: the commit waits for the failure collections as it waits for the results.
+        final PCollectionView<Map<String, Long>> failureCounts = countFailures();
+        final CommitDoFn commit = new CommitDoFn(state, jobName, failureCounts);
         return seed
-                .apply("Commit", ParDo.of(new CommitDoFn(state, jobName)))
+                .apply("Commit", failureCounts == null
+                        ? ParDo.of(commit)
+                        : ParDo.of(commit).withSideInputs(failureCounts))
                 .setCoder(ElementCoder.of(createOutputSchema()));
+    }
+
+    private PCollectionView<Map<String, Long>> countFailures() {
+        if(failures == null || failures.isEmpty()) {
+            return null;
+        }
+        final List<PCollection<String>> steps = new ArrayList<>();
+        for(final Map.Entry<String, List<PCollection<BadRecord>>> entry : failures.entrySet()) {
+            int index = 0;
+            for(final PCollection<BadRecord> collection : entry.getValue()) {
+                final String name = "Failures." + entry.getKey() + "." + index++;
+                steps.add(collection
+                        .apply(name, ParDo.of(new StepNameDoFn(entry.getKey())))
+                        .setCoder(StringUtf8Coder.of())
+                        // counted once, at the end, whatever windows the step works in
+                        .apply(name + ".Global", Window.into(new GlobalWindows())));
+            }
+        }
+        if(steps.isEmpty()) {
+            return null;
+        }
+        return PCollectionList.of(steps)
+                .apply("Failures", Flatten.pCollections())
+                .apply("CountFailures", Count.perElement())
+                .apply("FailureCounts", View.asMap());
+    }
+
+    /** As {@link #commit(State, String, VersionedObjectStore, Map)}, for a run in which no record was routed to a failure sink. */
+    public static ActionResult commit(final State state, final String jobName, final VersionedObjectStore store) throws IOException {
+        return commit(state, jobName, store, Map.of());
     }
 
     /**
      * Commits the positions of the state to its store. Returns what happened; throws IllegalStateException
      * when the positions were not committed and trying again would not change that, IOException when the
      * store could not be reached.
+     *
+     * @param failures the number of records routed to the failure sinks by the steps the commit covers, by step
      */
-    public static ActionResult commit(final State state, final String jobName, final VersionedObjectStore store) throws IOException {
+    public static ActionResult commit(
+            final State state,
+            final String jobName,
+            final VersionedObjectStore store,
+            final Map<String, Long> failures) throws IOException {
+
+        if(!state.commits()) {
+            LOG.info("{}: commit is false, {} is left as it is", State.NAME, state.getStore());
+            return ActionResult.of(OPERATION, state.getStore(), "SKIPPED",
+                    payload(state, state.getGeneration(), "commit is false", Map.of()));
+        }
         if(!state.moved()) {
             LOG.info("{}: no cursor moved, {} is left as it is", State.NAME, state.getStore());
-            return ActionResult.of(OPERATION, state.getStore(), "SKIPPED", payload(state, state.getGeneration(), "no cursor moved"));
+            return ActionResult.of(OPERATION, state.getStore(), "SKIPPED",
+                    payload(state, state.getGeneration(), "no cursor moved", Map.of()));
         }
+
+        final Map<String, Long> routed = new TreeMap<>();
+        failures.forEach((step, count) -> {
+            if(count != null && count > 0) {
+                routed.put(step, count);
+            }
+        });
+        if(!routed.isEmpty()) {
+            final long total = routed.values().stream().mapToLong(Long::longValue).sum();
+            final String steps = String.join(", ", routed.entrySet().stream().map(e -> e.getKey() + ": " + e.getValue()).toList());
+            if(!state.commitsOverFailures()) {
+                throw new IllegalStateException(State.NAME + ": the positions were not committed. " + total
+                        + (total == 1 ? " record was" : " records were") + " routed to the failure sinks by the steps the"
+                        + " commit covers (" + steps + "): they did not reach their destination, and the next run would"
+                        + " not read them again. " + state.getStore() + " is left as it is, so the next run takes this"
+                        + " range again. Fix what fails, or set system.state.onFailures: commit when those records are"
+                        + " replayed from the failure sinks");
+            }
+            LOG.warn("{}: {} routed to the failure sinks by the steps the commit covers ({}), and the positions are"
+                            + " committed all the same (onFailures: commit): the next run does not read them again",
+                    State.NAME, total == 1 ? "1 record was" : total + " records were", steps);
+        }
+
         final byte[] document = state.document(jobName, Instant.now());
         if(document.length > State.MAX_DOCUMENT_BYTES) {
             // the load leaves room for the job name: this is one longer than that room
@@ -109,7 +208,7 @@ public class StateCommit extends PTransform<PBegin, PCollection<MElement>> {
             final long generation = store.write(state.getStore(), document, "application/json", state.getGeneration());
             LOG.info("{}: committed {} to {} (generation {} -> {})",
                     State.NAME, describe(state), state.getStore(), state.getGeneration(), generation);
-            return ActionResult.of(OPERATION, state.getStore(), "DONE", payload(state, generation, null));
+            return ActionResult.of(OPERATION, state.getStore(), "DONE", payload(state, generation, null, routed));
         } catch (final VersionedObjectStore.PreconditionFailedException e) {
             final VersionedObjectStore.Snapshot current = store.read(state.getStore(), State.MAX_DOCUMENT_BYTES);
             final String expected = state.getGeneration() == VersionedObjectStore.NOT_EXISTS
@@ -136,7 +235,8 @@ public class StateCommit extends PTransform<PBegin, PCollection<MElement>> {
                 // what a second execution of this step finds after the first one went through
                 LOG.info("{}: {} already holds the commit of this run (generation {}): nothing written",
                         State.NAME, state.getStore(), current.generation());
-                return ActionResult.of(OPERATION, state.getStore(), "DONE", payload(state, current.generation(), "already committed"));
+                return ActionResult.of(OPERATION, state.getStore(), "DONE",
+                        payload(state, current.generation(), "already committed", routed));
             }
             throw new IllegalStateException(prefix + " and is now at generation " + current.generation()
                     + ": another run committed while this one was running"
@@ -161,7 +261,12 @@ public class StateCommit extends PTransform<PBegin, PCollection<MElement>> {
         return sb.toString();
     }
 
-    private static String payload(final State state, final long generation, final String note) {
+    private static String payload(
+            final State state,
+            final long generation,
+            final String note,
+            final Map<String, Long> failures) {
+
         final JsonObject json = new JsonObject();
         json.addProperty("store", state.getStore());
         json.addProperty("generation", generation);
@@ -174,6 +279,11 @@ public class StateCommit extends PTransform<PBegin, PCollection<MElement>> {
             cursors.add(entry.getKey(), range);
         }
         json.add("cursors", cursors);
+        if(!failures.isEmpty()) {
+            final JsonObject counts = new JsonObject();
+            failures.forEach(counts::addProperty);
+            json.add("failures", counts);
+        }
         if(note != null) {
             json.addProperty("note", note);
         }
@@ -189,23 +299,42 @@ public class StateCommit extends PTransform<PBegin, PCollection<MElement>> {
 
     }
 
+    /** A failure record as the name of the step that routed it: what is counted. */
+    private static class StepNameDoFn extends DoFn<BadRecord, String> {
+
+        private final String step;
+
+        StepNameDoFn(final String step) {
+            this.step = step;
+        }
+
+        @ProcessElement
+        public void processElement(final ProcessContext c) {
+            c.output(step);
+        }
+
+    }
+
     private static class CommitDoFn extends DoFn<MElement, MElement> {
 
         private final State state;
         private final String jobName;
+        private final PCollectionView<Map<String, Long>> failureCounts;
 
-        CommitDoFn(final State state, final String jobName) {
+        CommitDoFn(final State state, final String jobName, final PCollectionView<Map<String, Long>> failureCounts) {
             this.state = state;
             this.jobName = jobName;
+            this.failureCounts = failureCounts;
         }
 
         @ProcessElement
         public void processElement(final ProcessContext c) throws Exception {
             final Instant startedAt = Instant.now();
+            final Map<String, Long> failures = failureCounts == null ? Map.of() : c.sideInput(failureCounts);
             final VersionedObjectStore store = VersionedObjectStore.of(state.getStore());
             for(int attempt = 1; ; attempt++) {
                 try {
-                    final ActionResult result = commit(state, jobName, store);
+                    final ActionResult result = commit(state, jobName, store, failures);
                     c.output(Action.createEnvelope(SERVICE, result, startedAt, c.timestamp()));
                     return;
                 } catch (final IOException e) {

@@ -212,14 +212,18 @@ public abstract class Module<T extends PInput> extends PTransform<T, MCollection
             try(final MErrorHandler errorHandler = MErrorHandler.empty()) {
                 return expand(input, errorHandler);
             }
-        } else if(pipelineErrorHandler != null && !pipelineErrorHandler.isEmpty()) {
-            return expand(input, pipelineErrorHandler);
+        }
+        // The collections of failure records this module routes are noted under its name when the pipeline
+        // keeps track of them (system.state: the commit counts what the steps it covers gave up on).
+        final List<PCollection<BadRecord>> routed = pipelineErrorHandler == null ? null : pipelineErrorHandler.trackedOf(name);
+        if(pipelineErrorHandler != null && !pipelineErrorHandler.isEmpty()) {
+            return expand(input, pipelineErrorHandler.recording(routed));
         } else if(hasFailures()) {
-            try(final MErrorHandler errorHandler = MErrorHandler.of(registerErrorHandler(input))) {
+            try(final MErrorHandler errorHandler = MErrorHandler.of(registerErrorHandler(input)).recording(routed)) {
                 return expand(input, errorHandler);
             }
         } else {
-            try(final MErrorHandler errorHandler = MErrorHandler.dummy(input.getPipeline())) {
+            try(final MErrorHandler errorHandler = MErrorHandler.dummy(input.getPipeline()).recording(routed)) {
                 return expand(input, errorHandler);
             }
         }

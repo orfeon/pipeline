@@ -149,6 +149,10 @@ export function showPipelineResult(type, result) {
             accordion.innerHTML = '<p class="text-muted">No output schemas available.</p>';
         }
 
+        // system.state: the range of the run, above whatever else the result shows
+        accordion.insertAdjacentHTML('afterbegin',
+            renderStatePanel(type === 'launch' ? (result.job && result.job.systemState) : result.state));
+
         show(successContent);
     } else if (isError) {
         header.classList.add('error');
@@ -189,6 +193,46 @@ export function showPipelineResult(type, result) {
     }
 
     showModal('resultModal');
+}
+
+/**
+ * system.state of a dry run, a run or a launch: the range each cursor takes, whether it is committed, and what
+ * the commit does not wait for. For a launch it is a preview: the job reads the store itself.
+ */
+function renderStatePanel(state) {
+    if (!state || !state.cursors) return '';
+    const rows = Object.keys(state.cursors).map(function(name) {
+        const range = state.cursors[name];
+        const notes = [];
+        if (range.moved === false) notes.push('empty range');
+        return '<tr><th class="text-nowrap pe-3">' + escapeHtml(name) + '</th>' +
+            '<td><code>' + escapeHtml(String(range.from)) + '</code></td>' +
+            '<td><code>' + escapeHtml(String(range.until)) + '</code></td>' +
+            '<td class="text-muted small">' + escapeHtml(notes.join(', ')) + '</td></tr>';
+    });
+    const notes = [];
+    if (state.preview) {
+        notes.push('Preview: the job reads the store itself when it starts, so the range it takes can differ.');
+    }
+    if (state.skipped) {
+        notes.push('No position moves and onEmpty is skip: a run does nothing.');
+    }
+    if (state.commit === false) {
+        notes.push('The positions are not committed (commit: false): the store is left as it is.');
+    }
+    if (state.notWaited && state.notWaited.length > 0) {
+        notes.push('The commit does not wait for: ' + state.notWaited.join(', ') +
+            '. These can fail after the positions moved.');
+    }
+    return '<div class="border rounded p-2 mb-3" id="result-state">' +
+        '<div class="mb-1"><i class="bi bi-bookmark-check me-2"></i><strong>State</strong> ' +
+            '<code class="small">' + escapeHtml(String(state.store)) + '</code></div>' +
+        '<table class="table table-sm mb-1"><thead><tr><th>Cursor</th><th>From</th><th>Until</th><th></th></tr></thead>' +
+            '<tbody>' + rows.join('') + '</tbody></table>' +
+        notes.map(function(note) {
+            return '<div class="small text-muted">' + escapeHtml(note) + '</div>';
+        }).join('') +
+        '</div>';
 }
 
 /**

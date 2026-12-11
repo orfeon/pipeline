@@ -148,6 +148,23 @@
             "skip"
           ]
         },
+        "onFailures": {
+          "type": "string",
+          "title": "On failures",
+          "description": "What the commit does when a step it covers sent records to the failure sinks (failFast: false): refuse (default; the positions are not stored and the job fails) or commit (they are stored all the same).",
+          "enum": [
+            "refuse",
+            "commit"
+          ]
+        },
+        "commit": {
+          "type": [
+            "boolean",
+            "string"
+          ],
+          "title": "Commit",
+          "description": "false: the run reads the positions, takes the ranges and stores none. Default true."
+        },
         "cursors": {
           "type": "object",
           "title": "Cursors",

@@ -90,6 +90,9 @@ Three deliberate boundaries:
   This covers `waits` only: `system.state` written in the `inputs` of an action (to read the commit's
   result record) is not a connection either and is dropped by a canvas edit, with an "Unresolved input
   reference" status. Keeping it needs the same mechanism for inputs.
+  The result modal shows the `state` of a run or a dry run, and `job.systemState` of a launch, as a
+  panel above the schemas (`renderStatePanel` in `result.js`): the range of each cursor, whether it is
+  committed, and what the commit does not wait for.
   Replacing the node-editor library should touch this file only.
 - **canvas → UI callbacks are injected.** `initDrawflow({ onEditNode, onShowSchema,
   onShowRecords })` receives the modal-opening functions from `main.js`, so

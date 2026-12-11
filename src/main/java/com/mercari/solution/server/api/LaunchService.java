@@ -153,6 +153,20 @@ public class LaunchService {
     }
 
     /**
+     * {@code system.state} of a launched config: the range each cursor takes, as this server read the store to
+     * validate the config. The job reads the store itself when it starts and evaluates {@code next} on its own
+     * clock, so this is a preview ({@code preview: true}). Null when the config declares no state.
+     */
+    static JsonObject systemState(final Config config) {
+        if(config.getState() == null) {
+            return null;
+        }
+        final JsonObject systemState = config.getState().toJson(config);
+        systemState.addProperty("preview", true);
+        return systemState;
+    }
+
+    /**
      * Submits a config to a launch target and returns the {@code job} object (see {@link LaunchResult#job}).
      * Shared by the REST endpoint, the MCP {@code launch-pipeline} tool and the agent's {@code launchPipeline}.
      *
@@ -203,6 +217,11 @@ public class LaunchService {
                 // what this server resolved it to says nothing about the job, its declaration does
                 new java.util.TreeMap<>(config.getEnvArgs()).forEach(resolvedArgs::addProperty);
                 job.add("args", resolvedArgs);
+            }
+            final JsonObject systemState = systemState(config);
+            if(systemState != null) {
+                // not under 'state': that is the state of the job
+                job.add("systemState", systemState);
             }
             log(userEmail, launcher.key(), true, configContent, null);
             return job;

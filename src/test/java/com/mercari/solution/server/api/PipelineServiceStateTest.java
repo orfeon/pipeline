@@ -2,6 +2,7 @@ package com.mercari.solution.server.api;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mercari.solution.config.Config;
 import com.mercari.solution.util.cloud.VersionedObjectStore;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -99,6 +100,42 @@ public class PipelineServiceStateTest {
                 .getAsJsonObject("spec").getAsJsonArray("modules").size(), run.responseText);
         Assertions.assertNull(STORE.get(store + ".marker"));
         Assertions.assertEquals(content, STORE.get(store));
+    }
+
+    /**
+     * commit: false, decided by an arg of the run: the run takes the range of the positions, the answer says
+     * it is not committed, and the store is what it was. A launch answers the same range as a preview.
+     */
+    @Test
+    public void testARunThatDoesNotCommit() throws Exception {
+        final String store = "memory://pipeline-service-state/no-commit.json";
+        STORE.put(store, "{\"version\":1,\"cursors\":{\"window\":\"2026-01-10T00:00:00Z\"}}");
+        final String content = STORE.get(store);
+        final String config = config(store).replace("    waits: [check]\n", "    waits: [check]\n    commit: \"${args.commit}\"\n");
+        Assertions.assertTrue(config.contains("commit: \"${args.commit}\""), config);
+        final String args = "{\"commit\":\"false\"}";
+
+        final PipelineService.RunResult run = PipelineService.run(config, args, false);
+        Assertions.assertFalse(run.isError, run.responseText);
+        final JsonObject state = JsonParser.parseString(run.responseText).getAsJsonObject().getAsJsonObject("state");
+        Assertions.assertFalse(state.get("commit").getAsBoolean());
+        Assertions.assertEquals("refuse", state.get("onFailures").getAsString());
+        final JsonObject window = state.getAsJsonObject("cursors").getAsJsonObject("window");
+        Assertions.assertEquals("2026-01-10T00:00:00Z", window.get("from").getAsString());
+        Assertions.assertEquals("2026-02-01T00:00:00Z", window.get("until").getAsString());
+
+        // the step after the commit ran over the range, and nothing was committed
+        Assertions.assertEquals("2026-02-01T00:00:00Z", STORE.get(store + ".marker"));
+        Assertions.assertEquals(content, STORE.get(store));
+
+        // what a launch answers: the range as this server read the store, a preview of what the job reads itself
+        final JsonObject systemState = LaunchService.systemState(Config.load(config, null, Config.Format.unknown, args));
+        Assertions.assertTrue(systemState.get("preview").getAsBoolean());
+        Assertions.assertFalse(systemState.get("commit").getAsBoolean());
+        Assertions.assertEquals("2026-01-10T00:00:00Z",
+                systemState.getAsJsonObject("cursors").getAsJsonObject("window").get("from").getAsString());
+        final JsonObject committing = LaunchService.systemState(Config.load(config, null, Config.Format.unknown, "{\"commit\":\"true\"}"));
+        Assertions.assertTrue(committing.get("commit").getAsBoolean());
     }
 
 }

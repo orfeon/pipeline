@@ -95,6 +95,20 @@ public final class State implements Serializable {
     /** The positions the store holds for cursors this config does not declare: a commit keeps them. */
     private final LinkedHashMap<String, String> carried;
     private final boolean skipsEmpty;
+    private final boolean commits;
+    private final boolean commitsOverFailures;
+
+    private State(
+            final String store,
+            final long generation,
+            final String runId,
+            final LinkedHashMap<String, Range> cursors,
+            final LinkedHashMap<String, String> carried,
+            final StateConfig declaration) {
+
+        this(store, generation, runId, List.copyOf(declaration.getWaits()), cursors, carried,
+                declaration.skipsEmpty(), declaration.commits(), declaration.commitsOverFailures());
+    }
 
     private State(
             final String store,
@@ -103,7 +117,9 @@ public final class State implements Serializable {
             final List<String> waits,
             final LinkedHashMap<String, Range> cursors,
             final LinkedHashMap<String, String> carried,
-            final boolean skipsEmpty) {
+            final boolean skipsEmpty,
+            final boolean commits,
+            final boolean commitsOverFailures) {
 
         this.store = store;
         this.generation = generation;
@@ -112,6 +128,8 @@ public final class State implements Serializable {
         this.cursors = cursors;
         this.carried = carried;
         this.skipsEmpty = skipsEmpty;
+        this.commits = commits;
+        this.commitsOverFailures = commitsOverFailures;
     }
 
     public String getStore() {
@@ -147,6 +165,22 @@ public final class State implements Serializable {
      */
     public boolean skips() {
         return skipsEmpty && !moved();
+    }
+
+    /**
+     * False when this run stores no position ({@code commit: false}): it takes the ranges the positions give
+     * and leaves the store as it is. The commit step is still a step, which completes without writing.
+     */
+    public boolean commits() {
+        return commits;
+    }
+
+    /**
+     * True when the positions are committed although a step the commit covers routed records to the failure
+     * sinks ({@code onFailures: commit}): for a pipeline whose dead letter is replayed by other means.
+     */
+    public boolean commitsOverFailures() {
+        return commitsOverFailures;
     }
 
     static boolean isDeclared(final JsonObject configJson) {
@@ -294,7 +328,7 @@ public final class State implements Serializable {
         }
 
         final State state = new State(declaration.getStore(), snapshot.generation(), UUID.randomUUID().toString(),
-                List.copyOf(declaration.getWaits()), cursors, carried, declaration.skipsEmpty());
+                cursors, carried, declaration);
         // A commit must not write an object the next load refuses: every position is within its limit, and
         // together (each cursor twice, with the positions kept for cursors not declared here) they may not be.
         final int size = state.document(null, Instant.EPOCH).length;
@@ -593,6 +627,8 @@ public final class State implements Serializable {
         }
         json.add("cursors", ranges);
         json.addProperty("skipped", skips());
+        json.addProperty("commit", commits);
+        json.addProperty("onFailures", commitsOverFailures ? StateConfig.ON_FAILURES_COMMIT : StateConfig.ON_FAILURES_REFUSE);
         json.add("waits", array(waits));
         final Coverage coverage = coverage(config);
         json.add("waited", array(coverage.waited()));
@@ -624,6 +660,9 @@ public final class State implements Serializable {
                     : "  no cursor moves: the run takes empty ranges and the commit writes nothing");
         }
         final Coverage coverage = coverage(config);
+        if(!commits) {
+            lines.add("  the positions are NOT committed (commit: false): the store is left as it is");
+        }
         lines.add("  the commit waits for: " + String.join(", ", coverage.waited()));
         if(!coverage.notWaited().isEmpty()) {
             lines.add("  the commit does NOT wait for: " + String.join(", ", coverage.notWaited())
@@ -634,7 +673,9 @@ public final class State implements Serializable {
         }
         if(!coverage.routing().isEmpty()) {
             lines.add("  failFast: false among the waited steps: " + String.join(", ", coverage.routing())
-                    + " (a record they give up on goes to the failure sinks while the positions move on)");
+                    + (commitsOverFailures
+                    ? " (onFailures: commit: a record they give up on goes to the failure sinks while the positions move on)"
+                    : " (a record they give up on goes to the failure sinks, and the positions are then not committed)"));
         }
         return lines;
     }

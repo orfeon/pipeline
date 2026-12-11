@@ -83,6 +83,8 @@ sinks:
 | Someone edits or deletes the object while a run is in progress | The commit of that run is refused, as above. |
 | `next` evaluates to the position already committed (an empty range) | The run takes the empty range and the commit writes nothing. With [`onEmpty: skip`](#a-position-computed-from-the-one-before) the run does nothing at all. |
 | `next` evaluates to a position before the committed one | The config is refused when it is loaded: nothing runs. |
+| A step the commit covers sends a record to the failure sinks (`failFast: false`) | The commit refuses and the job fails: the position stays, and the next run takes the range again. With `onFailures: commit` the position moves on. See [records sent to the failure sinks](#records-sent-to-the-failure-sinks). |
+| The state says `commit: false` | The run takes the ranges the positions give and stores nothing: the object is left as it is. |
 
 Nothing is skipped in any of these, and a range can be written more than once. That is the contract:
 **at least once, in order of commit**. It is not a lock: overlapping runs do their work twice. On Dataflow,
@@ -106,6 +108,38 @@ a destination left out by mistake, so:
 - A name that cannot be waited on is refused when the pipeline is assembled, as in the `waits` of a module:
   a name that is no step of the pipeline, or a sink that registers no result (see
   [which sinks can be waited on](README.md#waiting-on-a-sink-waits)).
+
+### Records sent to the failure sinks
+
+A module declared `failFast: false` does not fail the job on a record it cannot process: it sends the
+record to the failure sinks and goes on. For a position that is a loss, since the run that moves the
+position is the only one that reads the record. So the commit counts the records that the steps it covers
+(the named ones and those upstream of them) sent to the failure sinks, and when there is one it
+**refuses**: the job fails with the number of records per step, the position stays, and the next run takes
+the range again.
+
+```
+system.state: the positions were not committed. 3 records were routed to the failure sinks by the steps
+the commit covers (parse: 1, to_bigtable: 2): ...
+```
+
+The records are in the failure sinks all the same, and what the other steps wrote stays written.
+
+- A step that is not covered is not counted: its failure records do not hold the position back.
+- A fail-fast module (the default in batch) sends nothing there: it fails the job itself.
+- **`onFailures: commit`** stores the positions although records were sent to the failure sinks. It is for
+  a pipeline whose dead letter is replayed by other means; the count is then logged as a warning and written
+  in the result of the commit (`payload.failures`).
+
+```yaml
+system:
+  state:
+    store: gs://example-bucket/state/events.json
+    waits: [to_bigtable]
+    onFailures: commit
+```
+
+### A step after the commit
 
 The commit is itself a step, named `system.state`. Another step can wait on it — a marker written once the
 position is stored, a notification. It runs when the commit has completed, which includes a run over an empty
@@ -215,8 +249,8 @@ None of these is checked for you.
    or in `system.failure` (the modules inherit it; unset in both places, a module's `failFast` is `true` in
    batch). A fail-fast module fails the job on a write its IO gives up on as well, whatever failure sinks
    `system.failure` declares: only a module whose `failFast` is `false` routes records to them. With
-   `system.state`, the assembly warns when a step the commit waits for is declared `failFast: false`; it does
-   not stop the commit.
+   `system.state` this one is checked: the commit refuses when a step it covers sent a record to the failure
+   sinks ([above](#records-sent-to-the-failure-sinks)). By hand, with the building blocks, it is not.
 3. **Every step that has to receive the data is named in `state.waits`**, or is upstream of a named one
    ([above](#what-the-commit-covers)).
 4. **A boundary column that does not go back in time.** A row whose `updated_at` is before `until` but which
@@ -264,12 +298,19 @@ None of these is checked for you.
   ```
 
   Do it while no run is in progress, or that run's commit is refused.
-- **Process the pending range in pieces** (a long backlog): make the upper bound an arg,
+- **Process the pending range in pieces** (a long backlog): cap `next` at a distance from the position
+  ([a bounded catch-up](#a-position-computed-from-the-one-before)), or make the upper bound an arg,
   `next: "${args.until}"` with a default in `system.args`, and pass it at launch
   (`--parameters=args.until=2026-02-01T00:00:00Z`).
+- **Run the pending range without moving the position** (a rehearsal of a changed config, a run into
+  other destinations): `commit: false`. The run reads the positions and takes the ranges, and the commit
+  step completes without writing (`SKIPPED`): the object keeps its content and its generation, and a step
+  that waits on `system.state` still runs. To decide it at launch, make it an arg:
+  `commit: "${args.commit}"` with `commit: "true"` in `system.args`, and `--parameters=args.commit=false`.
 - **Process a past range again without touching the position**: make the store an arg as well
   (`store: "${args.statePath}"`), write a scratch object holding the lower bound as above, and launch with
-  `args.statePath` pointing at it and `args.until` as the upper bound.
+  `args.statePath` pointing at it and `args.until` as the upper bound. With `commit: false` the scratch
+  object is left as it is, and serves again.
 
 ## Limits
 
@@ -286,8 +327,8 @@ None of these is checked for you.
 - **Declared by the config that is run**, not by a config brought in by `system.imports`. The modules of an
   imported config can read `${state.<cursor>.from}` and `${state.<cursor>.until}` of the config that imports
   them.
-- **A record sent to a failure sink does not stop the commit** (condition 2). **A range cannot be given at
-  launch** other than through args, as shown above.
+- **A range cannot be given at launch** other than through args, as shown above, and no history of the
+  commits is kept: the object holds the last one. Object versioning on the bucket keeps the earlier ones.
 
 ## By hand, with the building blocks
 
@@ -357,6 +398,7 @@ and an overlap, and the [conditions](#conditions-the-config-has-to-meet).
 - **A retried commit is recognised by its content**, not by a run id: an object that already holds exactly
   the value to write counts as written. Two runs that commit the same value are therefore not told apart.
 - **An empty range still commits**: the object is written again with the same value.
+- **A record sent to a failure sink does not stop the commit** (condition 2).
 - **Nothing checks the order**: an `until` before `from` is written as it is. Passing `args.from` and
   `args.until` of a past range at launch moves the position back, unless `args.statePath` points at a scratch
   object.

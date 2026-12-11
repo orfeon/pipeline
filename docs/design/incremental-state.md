@@ -1,10 +1,11 @@
 # Incremental State (Design Document)
 
 Status: **Implemented** for the building blocks of §4 — phase 0 (§4.1, first group) in #315, phase 1
-(§4.2 – §4.4) in #317 — and for `system.state` (§3) up to phase 2: load, substitution, the
-commit step, compare-and-set, run-id idempotence, dry run (phase 2a, #318), the functions for a
-`next` computed from `from` and `onEmpty: skip` (phase 2b, #319). **Proposal** for the rest of §3 (phase
-3, §6): the failure-record guard, history objects, launch overrides. The user guide is `server/docs/incremental.md`. §2 describes what the
+(§4.2 – §4.4) in #317 — and for `system.state` (§3): load, substitution, the commit step,
+compare-and-set, run-id idempotence, dry run (phase 2a, #318), the functions for a `next` computed
+from `from` and `onEmpty: skip` (phase 2b, #319), the failure-record guard and `commit: false`
+(phase 3). What stays a **proposal** — the history objects and the launch overrides among it — is
+listed as deferred in §6. The user guide is `server/docs/incremental.md`. §2 describes what the
 code allowed before these changes; it was derived by reading the code, and its example config has
 not been run end to end.
 
@@ -344,6 +345,10 @@ the process doing so may be a server evaluating a config it did not author. Opti
 also writes one object under `<store>.history/` (range, job name, commit time) so that an outage can
 be reconstructed afterwards.
 
+Not implemented: deferred (§6). The object holds the last commit only — its range, the job and
+the time. Object versioning on the bucket keeps the earlier contents of the object, which is most
+of what the history objects would give.
+
 As implemented (phase 2a): the store goes through `util/cloud/VersionedObjectStore`, as
 `utils.storage` and the storage action's `ifGenerationMatch` do, so tests name the in-process store
 (`memory://`) in `state.store` the way the tests of those two do — it reaches nothing outside the
@@ -376,9 +381,16 @@ written by hand to move a position needs.
 As implemented (phase 2a): compare-and-set, the run-id rule and the order check as above. A failed
 write is tried again inside the step (three times), since not every runner retries a bundle; an
 attempt whose answer was lost is found by the next one as "already committed". The failure message
-of an overlap names the job that committed and when. The failure-record guard is phase 3: until
-then the assembly warns when a step the commit waits for is declared `failFast: false` (§7-3), and
-the commit goes on. An empty range commits nothing (§7-2).
+of an overlap names the job that committed and when. An empty range commits nothing (§7-2).
+
+As implemented (phase 3), the failure-record guard (§7-3 for the wiring): the commit counts, by
+step, the records that the steps it covers routed to the failure sinks, and with one or more it
+fails — the job fails, the store is not written, the message gives the counts. Failing is the
+refusal: a job that succeeded with the position left behind would take the same range on every
+run, send the same records to the dead letter each time, and say nothing. `state.onFailures:
+commit` is the opt-out; the count is then logged as a warning and written in the result of the
+commit (`payload.failures`). The count is a side input of the commit step, so the step waits for
+the failure collections as it waits for the results. A step outside the coverage is not counted.
 
 Against §2.3 this leaves the author with three things. Condition 4 stays, as a declared choice
 instead of an omission that goes unnoticed: `state.waits` names every step that has to receive the
@@ -397,12 +409,29 @@ enough lag in `next` (§2.3, late rows).
   it does for env-derived args (`Config.getLaunchContent`): the job reads the store itself, so the
   generation it commits against is the one it actually read.
 
-As implemented (phase 2a): dry run and server launch as above; the overrides are phase 3. The
-server still loads the config it launches, to validate it, and so reads the store with its own
-identity: it needs the read permissions, and the range it could report is a preview, not the one
-the job will take. A run on the server that is not a dry run (`run-pipeline` without `dryRun`) is a
-real run: it writes to the sinks and commits. Until the overrides exist, a range is given at launch
-through args (`next: "${args.until}"`, `store: "${args.statePath}"` with a scratch object).
+As implemented (phase 2a): dry run and server launch as above. The server still loads the config
+it launches, to validate it, and so reads the store with its own identity: it needs the read
+permissions, and the range it could report is a preview, not the one the job will take. A run on
+the server that is not a dry run (`run-pipeline` without `dryRun`) is a real run: it writes to the
+sinks and commits.
+
+As implemented (phase 3): of the overrides, the switch only, and in the declaration —
+`state.commit: false`. Such a run reads the positions, takes the ranges and stores nothing. The
+commit step still exists and completes as `SKIPPED`: a step that waits on `system.state` runs, as
+over an empty range. Being a field of the config, it is given at launch the way anything else
+is, through an arg (`commit: "${args.commit}"`).
+
+`from` and `until` given at launch are deferred (§6). A past range is processed again through
+args, as before: `next: "${args.until}"`, and `store: "${args.statePath}"` naming a scratch object
+that holds the lower bound — which `commit: false` leaves as it is. One thing is settled for the
+day they are taken up: a run with a range given by hand does not commit, whatever a switch says.
+What it would store does not follow from what is stored — the position can go back, or jump over
+a range nobody processed — and a caller of a deployed service could do that to a config whose
+author did not provide for it. Moving a position stays what it is: writing the store object.
+
+The range is reported: `state` in the answer of a run or a dry run on the server, with `commit`
+and `onFailures`; `job.systemState` in the answer of a launch (`job.state` is the state of the
+job), marked `preview`; a panel in the result of the Pipeline Builder.
 
 ### 3.6 What it deliberately does not do
 
@@ -617,8 +646,8 @@ resolved at load (§3.2, §4.2) nothing needs it.
 | 1 | §4.2 and §4.4 (including how the generation read at load reaches the action), then §4.3: the manual pattern becomes short and gets a literal lower bound. User docs for the pattern. Implemented in #317. |
 | 2a | `system.state` on Cloud Storage: load, `next` reading `from`, substitution, the commit step gated on `state.waits`, the list of steps it does not wait for, compare-and-set, run-id idempotence, dry run. With the decisions of §7: cursor types, an empty range that commits nothing, the refusal of jobs split into tasks, the warning on `failFast: false`. Implemented in #318. |
 | 2b | Functions for a `next` computed from `from` (date arithmetic, the smaller of two positions), `onEmpty: skip`, and the examples of §3.7 run as tests (§7-2, §7-7). Implemented in #319. |
-| 3 | The failure-record guard, the history objects, launch overrides, the range in the Pipeline Builder and the MCP launch response. |
-| deferred | Per-source `incremental`; values taken from step outputs and data-derived positions (§3.6); the load-time query lookup (§4.2); polling sources in streaming, with the store object shared (§3.6); a lease at launch; stores other than Cloud Storage. |
+| 3 | The failure-record guard, `commit: false`, the range in the Pipeline Builder and the launch response. Implemented. |
+| deferred | The history objects (§3.3) and the launch overrides (§3.5), taken out of phase 3: neither closes a gap the pattern leaves open, and both can be had by other means for now. Per-source `incremental`; values taken from step outputs and data-derived positions (§3.6); the load-time query lookup (§4.2); polling sources in streaming, with the store object shared (§3.6); a lease at launch; stores other than Cloud Storage. |
 
 ## 7. Open questions
 
@@ -667,6 +696,21 @@ The questions as they were asked, each followed by what was decided before phase
    the commit waits for that are declared `failFast: false`: the guard concerns no other step, so
    the warning shows the case without counting anything. It is not an error, which would need an
    opt-out whose meaning the guard of phase 3 would change.
+
+   As implemented (phase 3, `MErrorHandler.tracking` / `recording`, `Module.expand`,
+   `MPipeline.setStateResult`): a failure record reaches the failure sinks in one of two ways, and
+   both pass through `MErrorHandler` — a module adds a collection of them (`addError`), or hands
+   the handler to a Beam IO, which adds its own collection when it expands. In a pipeline that
+   declares a state, the handler of the pipeline keeps a list per module, and the handler a
+   module expands with notes every collection in the list of that module: its own additions
+   directly, those of an IO through a wrapper of Beam's `ErrorHandler` given to the IO in place
+   of the handler (the IOs take the interface). So every record is attributed to the module that
+   routed it, the pipeline-wide handler included, and the case the proposal feared — a record
+   counted whichever step it came from — does not arise. The commit takes the collections of the
+   steps of its coverage (a fanned-out sink routes under the names of its instances), maps each
+   record to its step name, and counts per name in the global window. A fail-fast module expands
+   with the empty handler and notes nothing. The assembly warning of phase 2a is gone; the
+   assembly logs the steps that route, and warns only with `onFailures: commit`.
 4. **Jobs split into tasks.** Tasks that share a config and args (Cloud Batch, a Cloud Run job with
    several tasks) would each commit, and all but one would fail the precondition. Reject
    `system.state` when the task count is above one, or commit from task 0 only?
