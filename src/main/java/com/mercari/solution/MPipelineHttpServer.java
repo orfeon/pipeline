@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mercari.solution.config.Config;
 import com.mercari.solution.config.Options;
+import com.mercari.solution.config.State;
 import com.mercari.solution.module.IllegalModuleException;
 import com.mercari.solution.module.MCollection;
 import com.mercari.solution.util.pipeline.OptionUtil;
@@ -257,6 +258,14 @@ public class MPipelineHttpServer {
                     .as(MPipeline.MPipelineOptions.class);
             runOptions.setRequestBody(requestBody);
             Options.setOptions(runOptions, config.getOptions());
+
+            if(MPipeline.isSkippedRun(runOptions, config)) {
+                // system.state with onEmpty: skip and no cursor moved: nothing to run, and the caller is told so,
+                // as for an empty config (a job has to submit something; a request only has to be answered)
+                LOG.info("{}: no cursor moved and onEmpty is skip: nothing to do", State.NAME);
+                respondJson(exchange, 200, resultJson("SKIPPED", startedAt, Instant.now()));
+                return;
+            }
 
             final Pipeline pipeline = Pipeline.create(runOptions);
             final Map<String, MCollection> outputs = MPipeline.apply(pipeline, config);

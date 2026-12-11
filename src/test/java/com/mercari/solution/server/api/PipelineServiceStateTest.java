@@ -79,4 +79,26 @@ public class PipelineServiceStateTest {
         Assertions.assertEquals("2026-02-01T00:00:00Z", stored.getAsJsonObject("cursors").get("window").getAsString());
     }
 
+    /** With onEmpty: skip and an empty range, a dry run still checks the whole config; a run does nothing. */
+    @Test
+    public void testSkippedRun() {
+        final String store = "memory://pipeline-service-state/skip.json";
+        STORE.put(store, "{\"version\":1,\"cursors\":{\"window\":\"2026-02-01T00:00:00Z\"}}");
+        final String content = STORE.get(store);
+        final String config = config(store).replace("    waits: [check]\n", "    waits: [check]\n    onEmpty: skip\n");
+
+        final PipelineService.RunResult dry = PipelineService.run(config, null, true);
+        Assertions.assertFalse(dry.isError, dry.responseText);
+        final JsonObject dryJson = JsonParser.parseString(dry.responseText).getAsJsonObject();
+        Assertions.assertTrue(dryJson.getAsJsonObject("state").get("skipped").getAsBoolean());
+        Assertions.assertTrue(dryJson.getAsJsonObject("spec").getAsJsonArray("modules").size() > 0, dry.responseText);
+
+        final PipelineService.RunResult run = PipelineService.run(config, null, false);
+        Assertions.assertFalse(run.isError, run.responseText);
+        Assertions.assertEquals(0, JsonParser.parseString(run.responseText).getAsJsonObject()
+                .getAsJsonObject("spec").getAsJsonArray("modules").size(), run.responseText);
+        Assertions.assertNull(STORE.get(store + ".marker"));
+        Assertions.assertEquals(content, STORE.get(store));
+    }
+
 }

@@ -33,8 +33,14 @@ public class StateConfig implements Serializable {
     /** A cursor name is part of a placeholder ({@code ${state.<name>.from}}). */
     static final Pattern CURSOR_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
+    /** {@code onEmpty}: the run goes on over the empty ranges (the default). */
+    static final String ON_EMPTY_RUN = "run";
+    /** {@code onEmpty}: the run does nothing. */
+    static final String ON_EMPTY_SKIP = "skip";
+
     private String store;
     private List<String> waits;
+    private String onEmpty;
     private LinkedHashMap<String, Cursor> cursors;
 
     public String getStore() {
@@ -43,6 +49,11 @@ public class StateConfig implements Serializable {
 
     public List<String> getWaits() {
         return waits == null ? List.of() : waits;
+    }
+
+    /** True when a run whose ranges are all empty does nothing, instead of running over them. */
+    public boolean skipsEmpty() {
+        return ON_EMPTY_SKIP.equals(onEmpty);
     }
 
     public Map<String, Cursor> getCursors() {
@@ -158,6 +169,10 @@ public class StateConfig implements Serializable {
                     errorMessages.add("system.state.waits must not name " + State.NAME + " itself");
                 }
             }
+        }
+
+        if(onEmpty != null && !ON_EMPTY_RUN.equals(onEmpty) && !ON_EMPTY_SKIP.equals(onEmpty)) {
+            errorMessages.add("system.state.onEmpty must be run or skip: " + onEmpty);
         }
 
         if(cursors == null || cursors.isEmpty()) {
