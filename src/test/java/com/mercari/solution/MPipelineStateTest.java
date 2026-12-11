@@ -9,9 +9,18 @@ import com.mercari.solution.module.MElement;
 import com.mercari.solution.module.StateCommit;
 import com.mercari.solution.module.action.ActionResult;
 import com.mercari.solution.util.cloud.VersionedObjectStore;
+import org.apache.beam.sdk.coders.Coder;
 import org.apache.beam.sdk.options.StreamingOptions;
 import org.apache.beam.sdk.testing.PAssert;
 import org.apache.beam.sdk.testing.TestPipeline;
+import org.apache.beam.sdk.transforms.Create;
+import org.apache.beam.sdk.transforms.errorhandling.BadRecord;
+import org.apache.beam.sdk.transforms.windowing.AfterPane;
+import org.apache.beam.sdk.transforms.windowing.FixedWindows;
+import org.apache.beam.sdk.transforms.windowing.Repeatedly;
+import org.apache.beam.sdk.transforms.windowing.Window;
+import org.apache.beam.sdk.values.PCollection;
+import org.joda.time.Duration;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -470,6 +479,222 @@ public class MPipelineStateTest {
         moving.run().waitUntilFinish();
         assertWritten(name, "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z");
         Assertions.assertEquals("2026-03-01T00:00:00Z", stored(name).getAsJsonObject("cursors").get("window").getAsString());
+    }
+
+    private static final String ROUTING_CHECK = """
+            actions:
+              - name: check
+                module: mock
+                failFast: false
+                inputs: [input]
+                waits: [out]
+                parameters:
+                  message: checked
+                  fail: true
+            """;
+
+    /**
+     * A step the commit covers that gives up on a record (failFast: false) sends it to the failure sinks and
+     * goes on: the commit then refuses, and the job fails, since the next run would not read that record again.
+     */
+    @Test
+    public void testRecordsRoutedToTheFailureSinksRefuseTheCommit() throws Exception {
+        final String name = "failures";
+        cleanDir(name);
+        final String configYaml = config(name, "out, check", "2026-02-01T00:00:00Z") + ROUTING_CHECK;
+
+        final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        MPipeline.apply(pipeline, Config.load(configYaml));
+        final String messages = messages(Assertions.assertThrows(RuntimeException.class, () -> pipeline.run().waitUntilFinish()));
+        Assertions.assertTrue(messages.contains("the positions were not committed. 1 record was routed to the failure sinks"
+                + " by the steps the commit covers (check: 1)"), messages);
+        Assertions.assertTrue(messages.contains("system.state.onFailures: commit"), messages);
+        Assertions.assertNull(stored(name));
+
+        // a step that routes nothing does not hold the commit back
+        cleanDir(name);
+        run(Config.load(configYaml.replace("fail: true", "fail: false")), "DONE");
+        Assertions.assertEquals("2026-02-01T00:00:00Z", stored(name).getAsJsonObject("cursors").get("window").getAsString());
+    }
+
+    /** onFailures: commit: the dead letter is replayed by other means, and the positions move on. */
+    @Test
+    public void testFailuresCanBeCommittedOver() throws Exception {
+        final String name = "failures-commit";
+        cleanDir(name);
+        final String configYaml = config(name, "out, check", "2026-02-01T00:00:00Z")
+                .replace("    waits: [out, check]\n", "    waits: [out, check]\n    onFailures: commit\n") + ROUTING_CHECK;
+        final Config config = Config.load(configYaml);
+        Assertions.assertTrue(config.getState().commitsOverFailures());
+
+        final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        final Map<String, MCollection> outputs = MPipeline.apply(pipeline, config);
+        PAssert.that(outputs.get(State.NAME).getCollection()).satisfies(envelopes -> {
+            int count = 0;
+            for(final MElement envelope : envelopes) {
+                count++;
+                Assertions.assertEquals("DONE", envelope.getPrimitiveValue("state"));
+                final JsonObject payload = JsonParser.parseString(String.valueOf(envelope.getPrimitiveValue("payload"))).getAsJsonObject();
+                Assertions.assertEquals(1, payload.getAsJsonObject("failures").get("check").getAsLong());
+            }
+            Assertions.assertEquals(1, count);
+            return null;
+        });
+        pipeline.run().waitUntilFinish();
+        Assertions.assertEquals("2026-02-01T00:00:00Z", stored(name).getAsJsonObject("cursors").get("window").getAsString());
+    }
+
+    /** The guard counts the steps the commit covers, and no other: a step outside state.waits is not its concern. */
+    @Test
+    public void testFailuresOfAStepTheCommitDoesNotCover() throws Exception {
+        final String name = "failures-outside";
+        cleanDir(name);
+        run(Config.load(config(name, "out", "2026-02-01T00:00:00Z") + ROUTING_CHECK), "DONE");
+        Assertions.assertEquals("2026-02-01T00:00:00Z", stored(name).getAsJsonObject("cursors").get("window").getAsString());
+    }
+
+    /** The counting itself, without a pipeline: what refuses, what does not, and what the result says. */
+    @Test
+    public void testCommitWithFailureCounts() throws Exception {
+        final String name = "failure-counts";
+        final Config config = Config.load(config(name, "out", "2026-02-01T00:00:00Z"));
+
+        final IllegalStateException refused = Assertions.assertThrows(IllegalStateException.class,
+                () -> StateCommit.commit(config.getState(), "job", STORE, Map.of("out", 2L, "upstream", 1L, "clean", 0L)));
+        Assertions.assertTrue(refused.getMessage().contains("3 records were routed to the failure sinks by the steps the"
+                + " commit covers (out: 2, upstream: 1)"), refused.getMessage());
+        Assertions.assertNull(stored(name));
+
+        // a count of zero is no failure
+        Assertions.assertEquals("DONE", StateCommit.commit(config.getState(), "job", STORE, Map.of("clean", 0L)).getState());
+        Assertions.assertNotNull(stored(name));
+
+        // nothing to commit, nothing to refuse
+        final Config empty = Config.load(config(name, "out", "2026-02-01T00:00:00Z"));
+        Assertions.assertEquals("SKIPPED", StateCommit.commit(empty.getState(), "job", STORE, Map.of("out", 2L)).getState());
+    }
+
+    /**
+     * commit: false: the run takes the range the positions give, the commit step completes without writing,
+     * and the store is what it was. Failure records are not its concern either: there is no commit to refuse.
+     */
+    @Test
+    public void testARunThatDoesNotCommit() throws Exception {
+        final String name = "no-commit";
+        cleanDir(name);
+        final String configYaml = config(name, "out", "2026-02-01T00:00:00Z");
+        run(Config.load(configYaml), "DONE");
+        final long generation = generation(name);
+        final String content = STORE.get(store(name));
+
+        cleanDir(name);
+        final Config rehearsal = Config.load(configYaml
+                .replace("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z")
+                .replace("    waits: [out]\n", "    waits: [out]\n    commit: false\n"));
+        Assertions.assertFalse(rehearsal.getState().commits());
+        run(rehearsal, "SKIPPED");
+        assertWritten(name, "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z");
+        Assertions.assertEquals(generation, generation(name));
+        Assertions.assertEquals(content, STORE.get(store(name)));
+
+        // the next run that commits takes the same range: nothing of the rehearsal was stored
+        final Config next = Config.load(configYaml.replace("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"));
+        Assertions.assertEquals("2026-02-01T00:00:00Z", next.getState().getCursors().get("window").from());
+
+        // a store that does not exist is not created, and a covered step that routes a record fails nothing
+        final String fresh = "no-commit-fresh";
+        cleanDir(fresh);
+        run(Config.load(config(fresh, "out, check", "2026-02-01T00:00:00Z")
+                .replace("    waits: [out, check]\n", "    waits: [out, check]\n    commit: false\n") + ROUTING_CHECK), "SKIPPED");
+        assertWritten(fresh, "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z");
+        Assertions.assertNull(stored(fresh));
+    }
+
+    /**
+     * A covered sink that is not fail-fast hands the handler to its Beam IO, which adds a failure collection of
+     * its own: the commit counts it, and a run in which nothing is routed commits.
+     */
+    @Test
+    public void testACoveredSinkThatIsNotFailFastCommitsWhenNothingIsRouted() throws Exception {
+        final String name = "failures-io";
+        cleanDir(name);
+        final String configYaml = config(name, "out", "2026-02-01T00:00:00Z")
+                .replace("    module: storage\n", "    module: storage\n    failFast: false\n");
+        run(Config.load(configYaml), "DONE");
+        assertWritten(name, "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z");
+        Assertions.assertEquals("2026-02-01T00:00:00Z", stored(name).getAsJsonObject("cursors").get("window").getAsString());
+    }
+
+    /**
+     * The failure sinks of the pipeline (system.failure with union): every module routes through the one
+     * handler of the pipeline, and a record is still counted under the step that gave up on it.
+     */
+    @Test
+    public void testFailuresRoutedThroughTheFailureSinksOfThePipeline() throws Exception {
+        final String name = "failures-union";
+        cleanDir(name);
+        final String configYaml = (config(name, "out, check", "2026-02-01T00:00:00Z") + ROUTING_CHECK)
+                .replace("system:\n", """
+                        system:
+                          failure:
+                            failFast: false
+                            union: true
+                            sinks:
+                              - name: dead_letter
+                                module: storage
+                                parameters:
+                                  output: %s/%s/dead_letter/failed
+                                  format: json
+                                  suffix: .json
+                                  numShards: 1
+                        """.formatted(BASE_DIR, name));
+
+        final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        MPipeline.apply(pipeline, Config.load(configYaml));
+        final String messages = messages(Assertions.assertThrows(RuntimeException.class, () -> pipeline.run().waitUntilFinish()));
+        Assertions.assertTrue(messages.contains("1 record was routed to the failure sinks by the steps the commit covers (check: 1)"), messages);
+        Assertions.assertNull(stored(name));
+
+        // nothing routed: the sink, which is not fail-fast here either, and the check go through, and the run commits
+        cleanDir(name);
+        run(Config.load(configYaml.replace("fail: true", "fail: false")), "DONE");
+        Assertions.assertEquals("2026-02-01T00:00:00Z", stored(name).getAsJsonObject("cursors").get("window").getAsString());
+    }
+
+    private static BadRecord bad(final String record) {
+        return BadRecord.builder()
+                .setRecord(BadRecord.Record.builder().setHumanReadableJsonRecord(record).build())
+                .setFailure(BadRecord.Failure.builder().setDescription("given up on").build())
+                .build();
+    }
+
+    /**
+     * Covered steps that work in windows and under triggers of their own: their failure records are counted
+     * together all the same, once each, whatever the step fires on.
+     */
+    @Test
+    public void testFailuresOfStepsWithTriggersOfTheirOwn() throws Exception {
+        final String name = "failures-triggers";
+        cleanDir(name);
+        final Config config = Config.load(config(name, "out", "2026-02-01T00:00:00Z"));
+
+        final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        final Coder<BadRecord> coder = BadRecord.getCoder(pipeline);
+        final PCollection<BadRecord> plain = pipeline
+                .apply("Plain", Create.of(bad("a"), bad("b")).withCoder(coder));
+        final PCollection<BadRecord> triggered = pipeline
+                .apply("Triggered", Create.of(bad("c"), bad("d"), bad("e")).withCoder(coder))
+                .apply("Windowed", Window.<BadRecord>into(FixedWindows.of(Duration.standardMinutes(1)))
+                        .triggering(Repeatedly.forever(AfterPane.elementCountAtLeast(1)))
+                        .discardingFiredPanes()
+                        .withAllowedLateness(Duration.ZERO));
+
+        pipeline.begin().apply(State.NAME, new StateCommit(config.getState(), "job", List.of(),
+                Map.of("first", List.of(plain), "second", List.of(triggered))));
+        final String messages = messages(Assertions.assertThrows(RuntimeException.class, () -> pipeline.run().waitUntilFinish()));
+        Assertions.assertTrue(messages.contains("5 records were routed to the failure sinks by the steps the commit covers"
+                + " (first: 2, second: 3)"), messages);
+        Assertions.assertNull(stored(name));
     }
 
 }

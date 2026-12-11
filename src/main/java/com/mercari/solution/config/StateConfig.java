@@ -38,9 +38,18 @@ public class StateConfig implements Serializable {
     /** {@code onEmpty}: the run does nothing. */
     static final String ON_EMPTY_SKIP = "skip";
 
+    /** {@code onFailures}: the positions are not committed when a covered step routed a record to the failure sinks (the default). */
+    static final String ON_FAILURES_REFUSE = "refuse";
+    /** {@code onFailures}: they are committed all the same. */
+    static final String ON_FAILURES_COMMIT = "commit";
+
     private String store;
     private List<String> waits;
     private String onEmpty;
+    private String onFailures;
+    // text, not a Boolean: it is given through an arg (commit: "${args.commit}"), and a Boolean would read
+    // anything that is not "true" as false without a word
+    private String commit;
     private LinkedHashMap<String, Cursor> cursors;
 
     public String getStore() {
@@ -54,6 +63,16 @@ public class StateConfig implements Serializable {
     /** True when a run whose ranges are all empty does nothing, instead of running over them. */
     public boolean skipsEmpty() {
         return ON_EMPTY_SKIP.equals(onEmpty);
+    }
+
+    /** False when a run reads the positions and stores none: a rehearsal, a range taken from a scratch store. */
+    public boolean commits() {
+        return commit == null || !"false".equals(commit.strip());
+    }
+
+    /** True when the positions are committed although a covered step routed records to the failure sinks. */
+    public boolean commitsOverFailures() {
+        return ON_FAILURES_COMMIT.equals(onFailures);
     }
 
     public Map<String, Cursor> getCursors() {
@@ -173,6 +192,14 @@ public class StateConfig implements Serializable {
 
         if(onEmpty != null && !ON_EMPTY_RUN.equals(onEmpty) && !ON_EMPTY_SKIP.equals(onEmpty)) {
             errorMessages.add("system.state.onEmpty must be run or skip: " + onEmpty);
+        }
+
+        if(commit != null && !"true".equals(commit.strip()) && !"false".equals(commit.strip())) {
+            errorMessages.add("system.state.commit must be true or false: " + commit);
+        }
+
+        if(onFailures != null && !ON_FAILURES_REFUSE.equals(onFailures) && !ON_FAILURES_COMMIT.equals(onFailures)) {
+            errorMessages.add("system.state.onFailures must be refuse or commit: " + onFailures);
         }
 
         if(cursors == null || cursors.isEmpty()) {

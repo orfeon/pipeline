@@ -71,7 +71,7 @@ import jakarta.servlet.ServletContext;
           "type": "object",
           "properties": {
             "status": { "type": "string" },
-            "job": { "type": "object", "description": "the launched job: runner, environment, id, name, project, location, state, consoleUrl, args" },
+            "job": { "type": "object", "description": "the launched job: runner, environment, id, name, project, location, state, consoleUrl, args; with system.state also systemState (store, cursors {name: {type, from, until, moved}}, commit, onFailures, skipped, waited, notWaited, preview): the ranges as the server read the store, a preview of what the job will read itself" },
             "error": { "type": "string", "description": "the reason of a failed launch" },
             "code": { "type": "string", "description": "the target API's status code when it refused the request (ALREADY_EXISTS, ...)" }
           },
