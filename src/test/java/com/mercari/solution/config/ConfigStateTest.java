@@ -683,4 +683,52 @@ public class ConfigStateTest {
                 .contains("system.state.onEmpty must be run or skip: fail"));
     }
 
+    private static Config parse(final String config, final Map<String, String> args) {
+        return Config.parse(config, null, Config.Format.yaml, args, Map.of());
+    }
+
+    private static String failure(final String config, final Map<String, String> args) {
+        return messages(Assertions.assertThrows(RuntimeException.class, () -> parse(config, args)));
+    }
+
+    /** What the declaration says about the commit: whether the run commits, and what it does over failure records. */
+    @Test
+    public void testCommitAndOnFailures() {
+        final String store = "memory://config-state/phase3";
+        final String config = config(store, timestampCursor("2026-04-01T00:00:00Z"));
+
+        final State defaults = parse(config).getState();
+        Assertions.assertTrue(defaults.commits());
+        Assertions.assertFalse(defaults.commitsOverFailures());
+        final JsonObject json = defaults.toJson(parse(config));
+        Assertions.assertTrue(json.get("commit").getAsBoolean());
+        Assertions.assertEquals("refuse", json.get("onFailures").getAsString());
+
+        final Config declared = parse(config.replace("    waits: [out]\n",
+                "    waits: [out]\n    commit: false\n    onFailures: commit\n"));
+        Assertions.assertFalse(declared.getState().commits());
+        Assertions.assertTrue(declared.getState().commitsOverFailures());
+        final JsonObject declaredJson = declared.getState().toJson(declared);
+        Assertions.assertFalse(declaredJson.get("commit").getAsBoolean());
+        Assertions.assertEquals("commit", declaredJson.get("onFailures").getAsString());
+        Assertions.assertTrue(String.join("\n", declared.getState().describe(declared))
+                .contains("the positions are NOT committed (commit: false)"));
+
+        // decided at launch, as anything else of the config is: through an arg
+        final String byArg = config.replace("    waits: [out]\n", "    waits: [out]\n    commit: \"${args.commit}\"\n");
+        Assertions.assertFalse(parse(byArg, Map.of("commit", "false")).getState().commits());
+        Assertions.assertTrue(parse(byArg, Map.of("commit", "true")).getState().commits());
+        // a value that is neither is not read as one of them: a run that silently never commits takes the
+        // same range, and a longer one, every time
+        for(final String value : List.of("yes", "1", "False", "")) {
+            Assertions.assertTrue(failure(byArg, Map.of("commit", value))
+                    .contains("system.state.commit must be true or false: " + value), value);
+        }
+        Assertions.assertTrue(failure(config.replace("    waits: [out]\n", "    waits: [out]\n    commit: 0\n"))
+                .contains("system.state.commit must be true or false: 0"));
+
+        Assertions.assertTrue(failure(config.replace("    waits: [out]\n", "    waits: [out]\n    onFailures: ignore\n"))
+                .contains("system.state.onFailures must be refuse or commit: ignore"));
+    }
+
 }

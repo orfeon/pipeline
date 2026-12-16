@@ -30,6 +30,9 @@ import jakarta.servlet.ServletContext;
         actions that can still fail after the positions moved). A dry run reads the store and commits
         nothing; a run that is not dry is a real run and moves the positions. 'skipped' is true when no
         cursor moved and the state says onEmpty: skip: a run then builds no module and does nothing.
+        'commit' is false when the state says commit: false: the run takes the ranges and leaves the
+        store as it is. 'onFailures' says what the commit does when a step it covers routed records to
+        the failure sinks: refuse (the default: the job fails, the positions stay) or commit.
         Results are returned in JSON format. If the pipeline definition has errors, the error content is
         output in 'error' attribute: 'error.message' (and 'error.messages') is the reason, first; when an
         API call failed, 'error.causes' holds the exception chain (with context such as the query text) and
@@ -82,7 +85,7 @@ import jakarta.servlet.ServletContext;
             },
             "state": {
               "type": "object",
-              "description": "only with system.state: store, generation, exists, cursors {name: {type, from, until, moved}}, skipped, waits, waited, notWaited, after, failFastFalse"
+              "description": "only with system.state: store, generation, exists, cursors {name: {type, from, until, moved}}, skipped, commit, onFailures, waits, waited, notWaited, after, failFastFalse"
             },
             "featurePlans": {
               "type": "array",

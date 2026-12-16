@@ -16,6 +16,7 @@ import org.apache.beam.sdk.coders.StringUtf8Coder;
 import org.apache.beam.sdk.options.*;
 import org.apache.beam.sdk.transforms.Create;
 import org.apache.beam.sdk.transforms.Flatten;
+import org.apache.beam.sdk.transforms.errorhandling.BadRecord;
 import org.apache.beam.sdk.values.PCollection;
 import org.apache.beam.sdk.values.PCollectionList;
 import org.apache.beam.sdk.values.WindowingStrategy;
@@ -272,6 +273,10 @@ public class MPipeline {
         final int size = moduleNames.size();
 
         try(final MErrorHandler errorHandler = MErrorHandler.createPipelineErrorHandler(pipeline, config)) {
+            if(state != null) {
+                // the commit counts the failure records of the steps it covers: every module notes what it routes
+                errorHandler.tracking();
+            }
             int preOutputSize = 0;
             while(preOutputSize < size) {
                 setResult(pipeline, config.getSources(), outputs, executedModuleNames, controlOutputModuleNames, sinkModules, errorHandler);
@@ -279,7 +284,7 @@ public class MPipeline {
                 setResult(pipeline, config.getSinks(), outputs, executedModuleNames, controlOutputModuleNames, sinkModules, errorHandler);
                 setResult(pipeline, config.getActions(), outputs, executedModuleNames, controlOutputModuleNames, sinkModules, errorHandler);
                 if(state != null) {
-                    setStateResult(pipeline, config, state, outputs, executedModuleNames, sinkModules, moduleNames);
+                    setStateResult(pipeline, config, state, outputs, executedModuleNames, sinkModules, moduleNames, errorHandler);
                 }
                 if(preOutputSize == executedModuleNames.size()) {
                     moduleNames.removeAll(executedModuleNames);
@@ -548,7 +553,8 @@ public class MPipeline {
             final Map<String, MCollection> outputs,
             final Set<String> executedModuleNames,
             final Map<String, String> sinkModules,
-            final Set<String> moduleNames) {
+            final Set<String> moduleNames,
+            final MErrorHandler errorHandler) {
 
         if(executedModuleNames.contains(State.NAME)) {
             return;
@@ -583,8 +589,22 @@ public class MPipeline {
             waits.add(wait.getCollection());
         }
 
+        // The failure records of the steps the commit covers: the named ones and those upstream of them, all
+        // built by now. Only a step that is not fail-fast routes any; a fanned-out sink routes under the names
+        // of its instances (name.tag).
+        final State.Coverage coverage = state.coverage(config);
+        final Map<String, List<PCollection<BadRecord>>> failures = new LinkedHashMap<>();
+        if(state.commits()) {
+            for(final Map.Entry<String, List<PCollection<BadRecord>>> entry : errorHandler.getTracked().entrySet()) {
+                final String owner = State.owner(entry.getKey(), moduleNames);
+                if(owner != null && coverage.waited().contains(owner) && !entry.getValue().isEmpty()) {
+                    failures.computeIfAbsent(owner, name -> new ArrayList<>()).addAll(entry.getValue());
+                }
+            }
+        }
+
         final PCollection<MElement> result = pipeline.begin()
-                .apply(State.NAME, new StateCommit(state, pipeline.getOptions().getJobName(), waits));
+                .apply(State.NAME, new StateCommit(state, pipeline.getOptions().getJobName(), waits, failures));
         outputs.putAll(MCollectionTuple
                 .of(result, StateCommit.createOutputSchema())
                 .withSource(State.NAME)
@@ -593,20 +613,29 @@ public class MPipeline {
 
         // "the positions moved" means "the data reached the steps below", not "the job succeeded": said on every
         // assembly, so that a destination left out of state.waits does not go unnoticed
-        final State.Coverage coverage = state.coverage(config);
         for(final Map.Entry<String, State.Range> entry : state.getCursors().entrySet()) {
             LOG.info("{}: cursor {} from {} until {}{}", State.NAME, entry.getKey(), entry.getValue().from(),
                     entry.getValue().until(), entry.getValue().moved() ? "" : " (empty range)");
+        }
+        if(!state.commits()) {
+            LOG.info("{}: commit is false: the positions are not stored, {} is left as it is", State.NAME, state.getStore());
         }
         LOG.info("{}: the commit to {} waits for: {}", State.NAME, state.getStore(), String.join(", ", coverage.waited()));
         if(!coverage.notWaited().isEmpty()) {
             LOG.info("{}: the commit does not wait for: {}. These can fail after the positions moved",
                     State.NAME, String.join(", ", coverage.notWaited()));
         }
-        if(!coverage.routing().isEmpty()) {
-            LOG.warn("{}: these steps the commit waits for are declared failFast: false: {}. A record they give up on"
-                            + " goes to the failure sinks while the positions move on: it is not read again by the next run",
-                    State.NAME, String.join(", ", coverage.routing()));
+        if(!failures.isEmpty() && state.commitsOverFailures()) {
+            LOG.warn("{}: these steps the commit covers route records to the failure sinks: {}. onFailures is commit:"
+                            + " a record they give up on goes to the failure sinks while the positions move on, and it"
+                            + " is not read again by the next run. The commit does not wait for the failure sinks to"
+                            + " have written it",
+                    State.NAME, String.join(", ", failures.keySet()));
+        } else if(!failures.isEmpty()) {
+            LOG.info("{}: these steps the commit covers route records to the failure sinks: {}. When one of them"
+                            + " gives up on a record, the positions are not committed and the job fails, whether or"
+                            + " not the failure sinks have written the record by then",
+                    State.NAME, String.join(", ", failures.keySet()));
         }
     }
 

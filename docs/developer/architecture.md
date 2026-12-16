@@ -35,7 +35,12 @@ any module whose dependencies are already available in the `outputs` map (`name 
   (`util/cloud/VersionedObjectStore`). With `onEmpty: skip` a run in which no cursor moved builds no
   module: the entry points that run a pipeline call `MPipeline.applyRun`, which then gives the pipeline
   the trivial transform of `empty: true`; `MPipeline.apply` itself (dry run, validation, probe) always
-  assembles every module. Design: `docs/design/incremental-state.md` §3.
+  assembles every module. The commit also counts the failure records of the steps it covers: with a
+  state, the handler of the pipeline tracks them (`MErrorHandler.tracking`), `Module.expand` gives each
+  module a handler that notes what it routes — collections the module adds and those a Beam IO adds
+  through the handler it was given — and `setStateResult` hands the collections of the covered steps to
+  `StateCommit`, which counts them as a side input and refuses on one or more (`onFailures`). Design:
+  `docs/design/incremental-state.md` §3.
 - Built module outputs are registered under `<name>` (and extra tagged outputs as additional keys), and the
   name is added to `executedModuleNames`.
 - The loop continues until every module is built. If a full pass adds nothing new, it throws
