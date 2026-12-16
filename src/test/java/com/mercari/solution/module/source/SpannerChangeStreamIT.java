@@ -47,6 +47,9 @@ public class SpannerChangeStreamIT {
     private static final String INSTANCE = "test-instance";
     private static final String DATABASE = "testdb";
     private static final String REPLICA = "replicadb";
+    private static final String CUSTOMERS = "CREATE TABLE Customers ( customerId INT64 NOT NULL, name STRING(64) ) PRIMARY KEY (customerId)";
+    private static final String ORDERS = "CREATE TABLE Orders ( customerId INT64 NOT NULL, orderId INT64 NOT NULL, item STRING(64) ) "
+            + "PRIMARY KEY (customerId, orderId), INTERLEAVE IN PARENT Customers ON DELETE CASCADE";
     private static final long WRITE_MILLIS = 50_000L;
 
     @Container
@@ -56,6 +59,8 @@ public class SpannerChangeStreamIT {
     /** The n-th commit writes seq = n. A delete of the row k0 follows the last one. */
     private static final List<Timestamp> commits = new ArrayList<>();
     private static Timestamp deletedAt;
+    /** The commits of customers with their orders: two of inserts, then one of deletes. */
+    private static final List<Timestamp> orders = new ArrayList<>();
 
     @BeforeAll
     static void setup() throws Exception {
@@ -77,11 +82,14 @@ public class SpannerChangeStreamIT {
             spanner.getDatabaseAdminClient()
                     .createDatabase(INSTANCE, DATABASE, List.of(
                             "CREATE TABLE T ( id STRING(64) NOT NULL, seq INT64, note STRING(64) ) PRIMARY KEY (id)",
-                            "CREATE CHANGE STREAM TStream FOR ALL OPTIONS (value_capture_type = 'NEW_ROW')"))
+                            "CREATE CHANGE STREAM TStream FOR T OPTIONS (value_capture_type = 'NEW_ROW')",
+                            CUSTOMERS, ORDERS,
+                            "CREATE CHANGE STREAM OrderStream FOR Customers, Orders OPTIONS (value_capture_type = 'NEW_ROW')"))
                     .get(60, TimeUnit.SECONDS);
             spanner.getDatabaseAdminClient()
                     .createDatabase(INSTANCE, REPLICA, List.of(
-                            "CREATE TABLE T ( id STRING(64) NOT NULL, seq INT64, note STRING(64) ) PRIMARY KEY (id)"))
+                            "CREATE TABLE T ( id STRING(64) NOT NULL, seq INT64, note STRING(64) ) PRIMARY KEY (id)",
+                            CUSTOMERS, ORDERS))
                     .get(60, TimeUnit.SECONDS);
 
             final DatabaseClient client = spanner.getDatabaseClient(DatabaseId.of(PROJECT, INSTANCE, DATABASE));
@@ -97,8 +105,26 @@ public class SpannerChangeStreamIT {
                 commits.add(client.write(List.of(mutation.build())));
                 Thread.sleep(100);
             }
+            orders.add(writeCustomers(client, 0, 50));
+            orders.add(writeCustomers(client, 50, 100));
+            // a parent that has children in the replica as well, if it was replicated up to here
+            orders.add(client.write(List.of(
+                    Mutation.delete("Customers", Key.of(1L)),
+                    Mutation.delete("Orders", Key.of(2L, 0L)))));
             deletedAt = client.write(List.of(Mutation.delete("T", Key.of("k0"))));
         }
+    }
+
+    private static Timestamp writeCustomers(final DatabaseClient client, final int from, final int until) {
+        final List<Mutation> mutations = new ArrayList<>();
+        for(int i = from; i < until; i++) {
+            mutations.add(Mutation.newInsertBuilder("Customers").set("customerId").to(i).set("name").to("c" + i).build());
+            for(int j = 0; j < 3; j++) {
+                mutations.add(Mutation.newInsertBuilder("Orders")
+                        .set("customerId").to(i).set("orderId").to(j).set("item").to("i" + j).build());
+            }
+        }
+        return client.write(mutations);
     }
 
     @AfterAll
@@ -219,7 +245,64 @@ public class SpannerChangeStreamIT {
         Assertions.assertEquals(rows, rows(REPLICA));
     }
 
+    /**
+     * Interleaved tables, as the documentation advises: the sink of the child table waits on that of the parent.
+     * The second range deletes a customer whose orders are in the replica, which its table cascades.
+     */
+    @Test
+    public void testBoundedReadToReplicaOfInterleavedTables() throws Exception {
+        final Timestamp[][] ranges = {{orders.get(0), orders.get(1)}, {orders.get(2), orders.get(2)}};
+        for(final Timestamp[] range : ranges) {
+            final TestPipeline pipeline = createPipeline();
+            final String source = config("OrderStream", """
+                    "bounded": true, "inclusiveStartAt": "%s", "inclusiveEndAt": "%s"
+                    """.formatted(range[0], range[1]), ", \"accumulate\": true").strip();
+            final int transformsEnd = source.lastIndexOf(']');
+            MPipeline.apply(pipeline, Config.load(source.substring(0, transformsEnd)
+                    + "," + tableFilter("Customers") + "," + tableFilter("Orders") + """
+                      ],
+                      "sinks": [ %s, %s ]
+                    }
+                    """.formatted(replicaSink("Customers", ""), replicaSink("Orders", "\"waits\": [\"to_Customers\"],"))));
+            pipeline.run().waitUntilFinish();
+        }
+        final String query = "SELECT c.customerId, (SELECT COUNT(*) FROM Orders o WHERE o.customerId = c.customerId), c.name FROM Customers c ORDER BY 1";
+        final List<String> rows = rows(DATABASE, query);
+        Assertions.assertEquals(99, rows.size());
+        Assertions.assertEquals(rows, rows(REPLICA, query));
+    }
+
+    private static String tableFilter(final String table) {
+        return """
+                {
+                  "name": "only_%s",
+                  "module": "select",
+                  "inputs": ["normalize"],
+                  "parameters": { "filter": { "key": "table", "op": "=", "value": "%s" } }
+                }
+                """.formatted(table, table);
+    }
+
+    private static String replicaSink(final String table, final String fields) {
+        return """
+                {
+                  "name": "to_%s",
+                  "module": "spanner",
+                  "inputs": ["only_%s"],
+                  %s
+                  "parameters": {
+                    "projectId": "%s", "instanceId": "%s", "databaseId": "%s",
+                    "table": "%s", "cdc": true, "emulator": true
+                  }
+                }
+                """.formatted(table, table, fields, PROJECT, INSTANCE, REPLICA, table);
+    }
+
     private static List<String> rows(final String database) {
+        return rows(database, "SELECT id, seq, note FROM T ORDER BY id");
+    }
+
+    private static List<String> rows(final String database, final String query) {
         final List<String> rows = new ArrayList<>();
         try(final Spanner spanner = SpannerOptions.newBuilder()
                 .setProjectId(PROJECT)
@@ -229,10 +312,10 @@ public class SpannerChangeStreamIT {
                 .getService();
             final ResultSet resultSet = spanner.getDatabaseClient(DatabaseId.of(PROJECT, INSTANCE, database))
                     .singleUse()
-                    .executeQuery(Statement.of("SELECT id, seq, note FROM T ORDER BY id"))) {
+                    .executeQuery(Statement.of(query))) {
 
             while(resultSet.next()) {
-                rows.add(resultSet.getString(0) + ":" + resultSet.getLong(1) + ":" + resultSet.getString(2));
+                rows.add(resultSet.getValue(0).getAsString() + ":" + resultSet.getLong(1) + ":" + resultSet.getString(2));
             }
         }
         return rows;
@@ -246,6 +329,36 @@ public class SpannerChangeStreamIT {
                 """, "")));
         final RuntimeException e = Assertions.assertThrows(RuntimeException.class, () -> pipeline.run().waitUntilFinish());
         Assertions.assertTrue(e.getMessage().contains("too far in the past"), e.getMessage());
+    }
+
+    /** The view mode, with the mode where the documentation has it: one element with the rows by their key. */
+    @Test
+    public void testViewMode() throws Exception {
+        final TestPipeline pipeline = createPipeline();
+        final Map<String, MCollection> outputs = MPipeline.apply(pipeline, Config.load("""
+                {
+                  "sources": [
+                    {
+                      "name": "lookup",
+                      "module": "spanner",
+                      "parameters": {
+                        "mode": "view",
+                        "projectId": "%s", "instanceId": "%s", "databaseId": "%s", "emulator": true,
+                        "query": "SELECT id, note FROM T WHERE id IN ('k1', 'k2')",
+                        "view": { "keyField": "id" }
+                      }
+                    }
+                  ]
+                }
+                """.formatted(PROJECT, INSTANCE, DATABASE)));
+        PAssert.thatSingleton(outputs.get("lookup").getCollection()).satisfies(element -> {
+            Assertions.assertEquals(
+                    Map.of("k1", "note1", "k2", "note2"),
+                    element.asPrimitiveMap().entrySet().stream().collect(java.util.stream.Collectors.toMap(
+                            Map.Entry::getKey, e -> ((Map<?, ?>) e.getValue()).get("note").toString())));
+            return null;
+        });
+        pipeline.run().waitUntilFinish();
     }
 
     @Test

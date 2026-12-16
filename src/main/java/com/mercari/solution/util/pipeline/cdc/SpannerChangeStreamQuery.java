@@ -1,6 +1,5 @@
 package com.mercari.solution.util.pipeline.cdc;
 
-import com.google.api.gax.retrying.RetrySettings;
 import com.google.cloud.Timestamp;
 import com.google.cloud.spanner.DatabaseClient;
 import com.google.cloud.spanner.DatabaseId;
@@ -21,7 +20,6 @@ import org.apache.beam.sdk.io.gcp.spanner.changestreams.model.ChangeStreamRecord
 import org.apache.beam.sdk.io.gcp.spanner.changestreams.model.InitialPartition;
 import org.apache.beam.sdk.io.gcp.spanner.changestreams.model.PartitionMetadata;
 
-import java.time.Duration;
 import java.util.HashSet;
 import java.util.function.Consumer;
 
@@ -39,8 +37,6 @@ public class SpannerChangeStreamQuery implements SpannerBoundedChangeStreamRead.
     private static final String PARTITION_MODE_IMMUTABLE = "IMMUTABLE_KEY_RANGE";
     // only tells an idle query from a stuck one, as the range is in the past
     private static final long HEARTBEAT_MILLIS = 10_000L;
-    // a query lasts as long as the steps fused with the read take to process its records
-    private static final Duration QUERY_TIMEOUT = Duration.ofHours(2);
 
     private final DaoFactory daoFactory;
     private final MapperFactory mapperFactory;
@@ -51,16 +47,14 @@ public class SpannerChangeStreamQuery implements SpannerBoundedChangeStreamRead.
             final Options.RpcPriority priority,
             final String jobName) {
 
-        final SpannerConfig config = spannerConfig.withExecuteStreamingSqlRetrySettings(RetrySettings.newBuilder()
-                .setInitialRpcTimeoutDuration(QUERY_TIMEOUT)
-                .setMaxRpcTimeoutDuration(QUERY_TIMEOUT)
-                .setTotalTimeoutDuration(QUERY_TIMEOUT)
-                .build());
+        // The config must not carry its own retry settings for the query. A query lasts as long as the steps fused
+        // with the read take to process its records: without settings Beam gives it two hours, also between two
+        // responses, and a backoff between the retries. It does neither of the last two when settings are given.
         // The factory also makes the access to the metadata table of the connector. That part is not used here:
         // no table of this name is ever read or created.
         this.daoFactory = new DaoFactory(
-                config, changeStreamName, null,
-                config, PartitionMetadataTableNames.generateRandom(config.getDatabaseId().get()),
+                spannerConfig, changeStreamName, null,
+                spannerConfig, PartitionMetadataTableNames.generateRandom(spannerConfig.getDatabaseId().get()),
                 priority, jobName, DIALECT, DIALECT, false);
         this.mapperFactory = new MapperFactory(DIALECT);
     }

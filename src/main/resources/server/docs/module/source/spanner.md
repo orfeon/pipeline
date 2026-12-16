@@ -144,6 +144,10 @@ but its output stays unbounded: Dataflow runs it as a streaming job, and `system
   sink that applies changes in the order they arrive. That needs a change stream whose records hold the whole row
   (`value_capture_type` `NEW_ROW` or `NEW_ROW_AND_OLD_VALUES`): with the default `OLD_AND_NEW_VALUES` a record holds
   only the columns it changed, and the columns changed by the earlier records of the key would be lost.
+  There is no order between tables either: a Spanner destination refuses a child row (interleaved table, foreign key)
+  written before its parent. Write the parent tables with a sink of their own, and let the sink of the child tables
+  wait on it (`waits`). The child tables of the destination then need `ON DELETE CASCADE`, or the delete of a parent
+  that still has children is refused.
 - **Completeness check**: a change stream partition that splits or merges names the partitions it turns into. The job
   checks that each of them was read exactly once and fails if not. Steps that wait on a sink fed by this source,
   and the commit of `system.state`, run only after the check has passed.

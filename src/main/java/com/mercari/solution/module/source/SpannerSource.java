@@ -446,15 +446,15 @@ public class SpannerSource extends Source {
             }
             case view -> {
                 final TupleTag<MElement> outputTag = new TupleTag<>(){};
-                final TupleTag<MElement> failureTag = new TupleTag<>(){};
-                final ViewSource source = new ViewSource(getJobName(), getName(), parameters, outputTag, failureTag);
+                final TupleTag<BadRecord> failureTag = new TupleTag<>(){};
+                final ViewSource source = new ViewSource(parameters, getFailFast(), outputTag, failureTag);
                 final PCollectionTuple outputs = begin
                         .apply("Query", source);
+                errorHandler.addError(outputs.get(failureTag));
                 final PCollection<MElement> output = outputs.get(outputTag);
-                // TODO
-                final Type type = source.type;
+                // the element is a map of rows by key: the schema has the fields of the rows, as in the bigquery source
                 yield MCollectionTuple
-                        .of(output, Schema.builder().build());
+                        .of(output, Schema.of(Schema.of(source.type).getFields()));
             }
             case streaming -> throw new IllegalModuleException(
                     "spanner source module[" + getName() + "] does not support mode: streaming");
@@ -1065,24 +1065,21 @@ public class SpannerSource extends Source {
 
     private static class ViewSource extends PTransform<PBegin, PCollectionTuple> {
 
-        private final String jobName;
-        private final String moduleName;
         private final Parameters parameters;
+        private final Boolean failFast;
         private final TupleTag<MElement> outputTag;
-        private final TupleTag<MElement> failuresTag;
+        private final TupleTag<BadRecord> failuresTag;
 
         private Type type;
 
         ViewSource(
-                final String jobName,
-                final String moduleName,
                 final Parameters parameters,
+                final Boolean failFast,
                 final TupleTag<MElement> outputTag,
-                final TupleTag<MElement> failuresTag) {
+                final TupleTag<BadRecord> failuresTag) {
 
-            this.jobName = jobName;
-            this.moduleName = moduleName;
             this.parameters = parameters;
+            this.failFast = failFast;
             this.outputTag = outputTag;
             this.failuresTag = failuresTag;
         }
@@ -1105,26 +1102,23 @@ public class SpannerSource extends Source {
             }
 
             return sequence
-                    .apply(ParDo.of(new QueryMapDoFn(jobName, moduleName, parameters, failuresTag))
+                    .apply(ParDo.of(new QueryMapDoFn(parameters, failFast, failuresTag))
                             .withOutputTags(outputTag, TupleTagList.of(failuresTag)));
         }
 
         private static class QueryMapDoFn extends DoFn<Long, MElement> {
 
-            private final String jobName;
-            private final String name;
             private final Parameters parameters;
-            private final TupleTag<MElement> failuresTag;
+            private final Boolean failFast;
+            private final TupleTag<BadRecord> failuresTag;
 
             QueryMapDoFn(
-                    final String jobName,
-                    final String name,
                     final Parameters parameters,
-                    final TupleTag<MElement> failuresTag) {
+                    final Boolean failFast,
+                    final TupleTag<BadRecord> failuresTag) {
 
-                this.jobName = jobName;
-                this.name = name;
                 this.parameters = parameters;
+                this.failFast = failFast;
                 this.failuresTag = failuresTag;
             }
 
@@ -1147,10 +1141,11 @@ public class SpannerSource extends Source {
                         structs.add(struct);
                     }
                 } catch (final Throwable e) {
-                    final MElement failure = MFailure
-                            .of(jobName, name, parameters.query, e, c.timestamp())
-                            .toElement(c.timestamp());
-                    c.output(failuresTag, failure);
+                    final BadRecord badRecord = processError(
+                            "Failed to query spanner for view", Map.of("query", parameters.query), e, failFast);
+                    c.output(failuresTag, badRecord);
+                    // an empty map would replace the lookup data that was read before
+                    return;
                 }
 
                 final Map<String ,Object> map = new HashMap<>();

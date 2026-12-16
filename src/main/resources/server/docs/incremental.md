@@ -298,6 +298,10 @@ sinks:
 - The changes are read in no order, hence `accumulate: true`. It needs a change stream that records whole rows
   (`value_capture_type = 'NEW_ROW'`): the default records only the changed columns, and those changed by the
   earlier changes of a row would be lost.
+- The tables are written in no order either. Spanner refuses a child row (interleaved table, foreign key) written
+  before its parent: with such tables, write the parents with a sink of their own, let the sink of the children
+  wait on it (`waits`), and name both in `state.waits`. A parent that is deleted is then deleted before its
+  children: the replica's child tables need `ON DELETE CASCADE`, or Spanner refuses the delete.
 - The boundary is the commit timestamp, and a change stream returns every change committed up to the end of the
   range: no lag is needed for late rows. The minute above only keeps the end in the past.
 - `initial` must not be before the change stream was created, and the runs must stay within its retention
