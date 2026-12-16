@@ -32,7 +32,10 @@ any module whose dependencies are already available in the `outputs` map (`name 
   the store itself. The commit is built by the loop like a module — once every name of `state.waits` is in
   `outputs` — and registered under the reserved name `system.state`, so another step can wait on it. It
   writes the store on the condition that the object is still at the generation the load read
-  (`util/cloud/VersionedObjectStore`). Design: `docs/design/incremental-state.md` §3.
+  (`util/cloud/VersionedObjectStore`). With `onEmpty: skip` a run in which no cursor moved builds no
+  module: the entry points that run a pipeline call `MPipeline.applyRun`, which then gives the pipeline
+  the trivial transform of `empty: true`; `MPipeline.apply` itself (dry run, validation, probe) always
+  assembles every module. Design: `docs/design/incremental-state.md` §3.
 - Built module outputs are registered under `<name>` (and extra tagged outputs as additional keys), and the
   name is added to `executedModuleNames`.
 - The loop continues until every module is built. If a full pass adds nothing new, it throws

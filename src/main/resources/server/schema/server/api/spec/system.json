@@ -139,6 +139,15 @@
             "type": "string"
           }
         },
+        "onEmpty": {
+          "type": "string",
+          "title": "On empty",
+          "description": "What a run does when no cursor moved: run (default; the pipeline runs over the empty ranges and nothing is stored) or skip (no module is built: nothing is read, written or committed).",
+          "enum": [
+            "run",
+            "skip"
+          ]
+        },
         "cursors": {
           "type": "object",
           "title": "Cursors",
@@ -171,7 +180,7 @@
                   "number"
                 ],
                 "title": "Next",
-                "description": "The position this run commits. A template evaluated once, when the config is loaded: it reads the utils functions and, as ${from}, the position committed before this run."
+                "description": "The position this run commits. A template evaluated once, when the config is loaded: it reads the utils functions and, as ${from}, the position committed before this run (utils.datetime.plus / min / max compute one from the other)."
               }
             },
             "required": [

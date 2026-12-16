@@ -33,7 +33,7 @@ public class DataflowInProcessLauncher implements Launcher {
         Options.setOptions(pipelineOptions, request.config().getOptions());
 
         final Pipeline pipeline = Pipeline.create(pipelineOptions);
-        MPipeline.apply(pipeline, request.config());
+        MPipeline.applyRun(pipeline, request.config());
         final PipelineResult pipelineResult = pipeline.run();
 
         return LaunchResult.job(this)

@@ -571,4 +571,116 @@ public class ConfigStateTest {
         Assertions.assertEquals(2, json.getAsJsonArray("notWaited").size());
     }
 
+    private static String example(final String state, final String cursor) {
+        return state + """
+                sources:
+                  - name: input
+                    module: create
+                    parameters:
+                      type: element
+                      schema: {fields: [{name: from, type: string}, {name: until, type: string}]}
+                      elements: [{from: "${state.%s.from}", until: "${state.%s.until}"}]
+                sinks:
+                  - name: out
+                    module: debug
+                    inputs: [input]
+                """.formatted(cursor, cursor);
+    }
+
+    /** Loads the config, checks the range it takes and commits it, as a run that succeeds does. */
+    private static State run(final String config, final Map<String, String> args, final String from, final String until) throws Exception {
+        final Config parsed = Config.parse(config, null, Config.Format.yaml, args, Map.of());
+        Assertions.assertEquals(from, element(parsed).get("from").getAsString());
+        Assertions.assertEquals(until, element(parsed).get("until").getAsString());
+        if(!parsed.getState().skips()) {
+            com.mercari.solution.module.StateCommit.commit(parsed.getState(), "job", STORE);
+        }
+        return parsed.getState();
+    }
+
+    /**
+     * One partition per run (design §3.7): the position is the first day not processed yet, a run takes the
+     * day at `from` and moves one day on, and it does not take a day that is not over. On such a day the
+     * range is empty, and with onEmpty: skip the run does nothing instead of reading a partition that is
+     * still being written.
+     */
+    @Test
+    public void testOnePartitionPerRun() throws Exception {
+        final String config = example("""
+                system:
+                  args:
+                    today: "${utils.datetime.currentDate('UTC')}"
+                  state:
+                    store: memory://config-state/partition.json
+                    waits: [out]
+                    onEmpty: skip
+                    cursors:
+                      day:
+                        type: date
+                        initial: "2026-01-01"
+                        next: "${utils.datetime.min(utils.datetime.plus(from, 1, 'DAYS'), '${args.today}')}"
+                """, "day");
+
+        Assertions.assertFalse(run(config, Map.of("today", "2026-01-03"), "2026-01-01", "2026-01-02").skips());
+        Assertions.assertFalse(run(config, Map.of("today", "2026-01-03"), "2026-01-02", "2026-01-03").skips());
+        // 2026-01-03 is not over: the position stays, and the run is skipped
+        final State waiting = run(config, Map.of("today", "2026-01-03"), "2026-01-03", "2026-01-03");
+        Assertions.assertTrue(waiting.skips());
+        Assertions.assertTrue(String.join("\n", waiting.describe(Config.parse(config, null, Config.Format.yaml,
+                Map.of("today", "2026-01-03"), Map.of()))).contains("a run is skipped (onEmpty: skip)"));
+        // the next day it is
+        Assertions.assertFalse(run(config, Map.of("today", "2026-01-04"), "2026-01-03", "2026-01-04").skips());
+
+        // with the clock itself: long after, one day at a time
+        final State now = Config.parse(config, null, Config.Format.yaml, Map.of(), Map.of()).getState();
+        Assertions.assertEquals("2026-01-05", now.getCursors().get("day").until());
+    }
+
+    /**
+     * A bounded catch-up (design §3.7): the clock, capped at a distance from the committed position, so that
+     * a long outage is caught up in pieces.
+     */
+    @Test
+    public void testBoundedCatchUp() throws Exception {
+        final String config = example("""
+                system:
+                  args:
+                    now: "${utils.datetime.currentTimestamp(-5, 'MINUTES', 'MINUTES')}"
+                  state:
+                    store: memory://config-state/catch-up.json
+                    waits: [out]
+                    cursors:
+                      window:
+                        initial: "2026-01-01T00:00:00Z"
+                        next: "${utils.datetime.min(utils.datetime.plus(from, 6, 'HOURS'), '${args.now}')}"
+                """, "window");
+        final Map<String, String> args = Map.of("now", "2026-01-01T15:00:00Z");
+
+        run(config, args, "2026-01-01T00:00:00Z", "2026-01-01T06:00:00Z");
+        run(config, args, "2026-01-01T06:00:00Z", "2026-01-01T12:00:00Z");
+        run(config, args, "2026-01-01T12:00:00Z", "2026-01-01T15:00:00Z");
+        // caught up: an empty range, which runs (onEmpty is not skip) and commits nothing
+        final State caughtUp = run(config, args, "2026-01-01T15:00:00Z", "2026-01-01T15:00:00Z");
+        Assertions.assertFalse(caughtUp.moved());
+        Assertions.assertFalse(caughtUp.skips());
+
+        // with the clock itself: six hours from the position, as the clock is far ahead
+        final State now = Config.parse(config, null, Config.Format.yaml, Map.of(), Map.of()).getState();
+        Assertions.assertEquals("2026-01-01T21:00:00Z", now.getCursors().get("window").until());
+    }
+
+    @Test
+    public void testOnEmpty() {
+        final String config = config("memory://config-state/on-empty", timestampCursor("2026-01-01T00:00:00Z"));
+        // an empty range runs unless the state says otherwise
+        Assertions.assertFalse(parse(config).getState().skips());
+        Assertions.assertFalse(parse(config.replace("    waits: [out]\n", "    waits: [out]\n    onEmpty: run\n")).getState().skips());
+        Assertions.assertTrue(parse(config.replace("    waits: [out]\n", "    waits: [out]\n    onEmpty: skip\n")).getState().skips());
+        // a range that is not empty is never skipped
+        Assertions.assertFalse(parse(config("memory://config-state/on-empty", timestampCursor("2026-02-01T00:00:00Z"))
+                .replace("    waits: [out]\n", "    waits: [out]\n    onEmpty: skip\n")).getState().skips());
+        Assertions.assertTrue(failure(config.replace("    waits: [out]\n", "    waits: [out]\n    onEmpty: fail\n"))
+                .contains("system.state.onEmpty must be run or skip: fail"));
+    }
+
 }

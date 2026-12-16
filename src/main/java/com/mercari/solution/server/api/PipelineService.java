@@ -158,7 +158,10 @@ public class PipelineService {
                             .orElse(null));
 
             final Pipeline pipeline = Pipeline.create(pipelineOptions);
-            final Map<String, MCollection> outputs = MPipeline.apply(pipeline, config);
+            // a dry run assembles every module whatever the ranges of system.state are; a run can be skipped
+            final Map<String, MCollection> outputs = dryRun
+                    ? MPipeline.apply(pipeline, config)
+                    : MPipeline.applyRun(pipeline, config);
 
             final JsonObject responseJson = new JsonObject();
             if(!dryRun) {
@@ -206,7 +209,7 @@ public class PipelineService {
                 responseJson.add("args", resolvedArgs);
             }
             // system.state: the range each cursor takes and what the commit waits for. A dry run reads the store and
-            // commits nothing; a run that is not dry has committed by now.
+            // commits nothing; a run that is not dry has committed by now, unless it was skipped ('skipped').
             if(config.getState() != null) {
                 responseJson.add("state", config.getState().toJson(config));
             }

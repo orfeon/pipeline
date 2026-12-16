@@ -109,6 +109,10 @@ Response (the HTTP status mirrors the pipeline result — `200` on `DONE`, `500`
 {"state": "DONE", "startedAt": "...", "finishedAt": "...", "durationMillis": 1234}
 ```
 
+Two states are answered with `200` without running a pipeline: `EMPTY` for a config that is `empty: true`,
+and `SKIPPED` for a config whose [`system.state`](../system.md#state) says `onEmpty: skip` when no
+position moved (nothing was read, written or committed).
+
 ### Example
 
 ```sh

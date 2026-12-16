@@ -1,10 +1,10 @@
 # Incremental State (Design Document)
 
 Status: **Implemented** for the building blocks of §4 — phase 0 (§4.1, first group) in #315, phase 1
-(§4.2 – §4.4) in #317 — and for the core of `system.state` (§3, phase 2a, #318): load, substitution, the
-commit step, compare-and-set, run-id idempotence, dry run. **Proposal** for the rest of §3 (phases
-2b and 3, §6): helpers for `next`, skipping an empty range, the failure-record guard, history
-objects, launch overrides. The user guide is `server/docs/incremental.md`. §2 describes what the
+(§4.2 – §4.4) in #317 — and for `system.state` (§3) up to phase 2: load, substitution, the
+commit step, compare-and-set, run-id idempotence, dry run (phase 2a, #318), the functions for a
+`next` computed from `from` and `onEmpty: skip` (phase 2b, #319). **Proposal** for the rest of §3 (phase
+3, §6): the failure-record guard, history objects, launch overrides. The user guide is `server/docs/incremental.md`. §2 describes what the
 code allowed before these changes; it was derived by reading the code, and its example config has
 not been run end to end.
 
@@ -449,8 +449,8 @@ Covered:
 | case | how |
 |---|---|
 | Increment by time over a source that filters on a time column | `next` from the clock. BigQuery, Spanner, the JDBC family, Datastore, Firestore; an HTTP API that takes time parameters (`since` / `until`). The bulk of scheduled increments. |
-| One partition per run (daily or hourly paths, partition decorators) | `next` one step after `from`, the position substituted into the path or the table name. `next` must not step past what is complete yet; see §7-7. |
-| Bounded catch-up after a long outage | `next` as the clock capped at a maximum distance from `from`; the following runs take the rest. |
+| One partition per run (daily or hourly paths, partition decorators) | `next` one step after `from`, the position substituted into the path or the table name. `next` must not step past what is complete yet; see §7-7. As implemented (phase 2b): `min(plus(from, 1, 'DAYS'), currentDate('UTC'))` with `onEmpty: skip`. |
+| Bounded catch-up after a long outage | `next` as the clock capped at a maximum distance from `from`; the following runs take the rest. As implemented (phase 2b): `min(plus(from, 6, 'HOURS'), currentTimestamp())`. |
 | Run numbers and generation names | `next` as `from` plus one. |
 | The previous run's output | When the output location is built from the position (a directory or a table per run), `${state.<name>.from}` names what the previous run wrote, without storing anything the run produced: a comparison with the previous snapshot, the changes since the previous run. |
 | Several positions in one pipeline | One cursor per source with its own lag; all are committed in one write. |
@@ -616,7 +616,7 @@ resolved at load (§3.2, §4.2) nothing needs it.
 | 0 | §4.1, first group: completion signal for bigtable, firestore, the datastore delete and fanned-out sinks, with tests that `waits` resolves on each. The other paths of §2.4-3 are listed in the user docs as not usable in `waits` and decided sink by sink afterwards (bigquery with the Storage Write API after measuring). Implemented in #315. |
 | 1 | §4.2 and §4.4 (including how the generation read at load reaches the action), then §4.3: the manual pattern becomes short and gets a literal lower bound. User docs for the pattern. Implemented in #317. |
 | 2a | `system.state` on Cloud Storage: load, `next` reading `from`, substitution, the commit step gated on `state.waits`, the list of steps it does not wait for, compare-and-set, run-id idempotence, dry run. With the decisions of §7: cursor types, an empty range that commits nothing, the refusal of jobs split into tasks, the warning on `failFast: false`. Implemented in #318. |
-| 2b | Functions for a `next` computed from `from` (date arithmetic, the smaller of two positions), `onEmpty: skip`, and the examples of §3.7 run as tests (§7-2, §7-7). |
+| 2b | Functions for a `next` computed from `from` (date arithmetic, the smaller of two positions), `onEmpty: skip`, and the examples of §3.7 run as tests (§7-2, §7-7). Implemented in #319. |
 | 3 | The failure-record guard, the history objects, launch overrides, the range in the Pipeline Builder and the MCP launch response. |
 | deferred | Per-source `incremental`; values taken from step outputs and data-derived positions (§3.6); the load-time query lookup (§4.2); polling sources in streaming, with the store object shared (§3.6); a lease at launch; stores other than Cloud Storage. |
 
@@ -641,6 +641,21 @@ The questions as they were asked, each followed by what was decided before phase
    helpers it depends on (§7-7), built on the existing empty pipeline (`empty: true`) so that every
    runner submits something (a Flex Template launcher that submits no job is expected to be
    reported as a failed launch; to be confirmed in that phase).
+
+   As implemented (phase 2b, `MPipeline.skipsRun` / `applyRun`): `system.state.onEmpty` is `run`
+   (the default, the behaviour of phase 2a) or `skip`. With `skip`, a run in which no cursor moved
+   gives the pipeline the single trivial transform of `empty: true` and builds no module: nothing
+   is read, written or committed, the store keeps its generation, and a job is submitted on every
+   runner, so the question of a launcher that submits nothing does not arise (not run on Dataflow
+   yet). The decision is taken by the entry points that run a pipeline (`MPipeline.main`, the
+   in-process Dataflow launcher, a server run that is not dry), not by `MPipeline.apply`: a dry
+   run and the validations assemble every module whatever the ranges are, and report `skipped`.
+   The config assembled in place of one that failed (`system.failure.alterConfig`) is held to the
+   same rule. Serve mode has no job to submit: it answers the request with `SKIPPED` without
+   running a pipeline, as it answers `EMPTY` for an empty config. A config that the state refuses
+   anyway is not skipped: with streaming options the assembly runs and refuses it. With several
+   cursors a run is skipped only when none moved. A step that waits on `system.state` does not run
+   in a skipped run, unlike over an empty range with `onEmpty: run`.
 3. **Counting failure records.** The guard of §3.4 needs, at the commit step, the failure collections
    of the named steps and of the steps upstream of them. How that is wired through `MErrorHandler`
    is not designed yet, and neither is the attribution of a record an IO routed through the
@@ -684,3 +699,12 @@ The questions as they were asked, each followed by what was decided before phase
    number plus one can be written (`${(from?number + 1)?c}`, tested in phase 2a). Two or three
    functions are added and the examples of §3.7 run as tests; parameters on the cursor would fix a
    shape before any such `next` has run.
+
+   As implemented (phase 2b): `utils.datetime.plus(value, amount, unit)`, `min(a, b)` and
+   `max(a, b)`, general template functions (`DateTimeFunctions`), not specific to the state. They
+   take a date or a timestamp as ISO 8601 text, or what `currentDate` / `currentTimestamp` return,
+   and return text of the kind given (the offset of a timestamp is kept), so the result is a
+   position of the cursor's type. A date and a timestamp are not compared, and a timestamp without
+   an offset is refused. Nothing was added for integers: the built-ins of the template engine
+   cover them. `ConfigStateTest` runs the two examples of §3.7 over successive loads
+   (`testOnePartitionPerRun`, `testBoundedCatchUp`).

@@ -188,6 +188,7 @@ what a run does, what happens on a failure or an overlap, and what the config ha
 |-----------|------|----------|-------------|
 | store | String | required | The Cloud Storage object the positions are kept in (`gs://bucket/object`). One object per pipeline. It is created by the first run that commits. |
 | waits | Array<String\> | required | The steps (sinks or actions) whose completion commits the positions; `sinks.*` for every sink. No default. |
+| onEmpty | Enum | optional | What a run does when no cursor moved (every range is empty): `run` (default; the pipeline runs over the empty ranges and nothing is stored) or `skip` (the run does nothing: no module is built). |
 | cursors | Map<String,Cursor\> | required | The positions, by name. A name holds letters, digits and `_`. |
 
 Cursor:
@@ -196,7 +197,7 @@ Cursor:
 |-----------|------|----------|-------------|
 | type | Enum | optional | `timestamp` (default; ISO 8601 with an offset, e.g. `2026-01-01T00:00:00Z`), `date` (`2026-01-01`), `integer` or `string` (ordered as text). |
 | initial | String | required | The position before any run has committed. |
-| next | String | required | The position this run commits. A template evaluated once, when the config is loaded: it reads the `utils` functions and, as `${from}`, the position committed before this run. |
+| next | String | required | The position this run commits. A template evaluated once, when the config is loaded: it reads the `utils` functions and, as `${from}`, the position committed before this run (`utils.datetime.plus` / `min` / `max` compute one from the other). |
 
 ```yaml:example
 system:
@@ -223,7 +224,10 @@ sources:
 - Args are resolved before the state: `store`, `initial` and `next` can use `${args.<name>}`, and an arg
   cannot read `${state.*}`.
 - `next` must not be before the committed position: the config is then refused when it is loaded. When it is
-  the same position the range is empty; the pipeline runs over it and nothing is stored.
+  the same position the range is empty; the pipeline runs over it and nothing is stored. With
+  `onEmpty: skip` a run in which no cursor moved builds no module at all, so nothing is read or written:
+  that is for a position put in a name (the partition a run reads), where an empty range still names
+  something. A dry run assembles the whole config either way.
 - The positions are stored by a step of the pipeline, after the steps named in `waits` have completed. A sink
   or an action that is neither named nor upstream of a named one can fail after the positions moved: the
   assembly log and the dry run list them. The step is named `system.state` and can itself be named in the
