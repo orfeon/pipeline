@@ -154,6 +154,9 @@ transform/sink consuming them via `inputs` gets an assembly-time warning (see
   (target/body config + template rendering), `SyncCaller` (blocking send-with-retry), `GrpcSupport` (descriptor-set linking, dynamic
   method descriptors, metadata/auth interceptor — shared by the grpc sink and the grpc lookup source). Design notes in
   repo-root `work_http.md` (uncommitted).
+- `pipeline/cdc/` — change data capture: provider records → the unified envelope (`cdc` transform) and
+  `SpannerBoundedChangeStreamRead`, the batch read of a past range of a Spanner change stream (time slices read
+  in parallel, each partition announced by a split or merge checked to have been read once).
 - `coder/` — Beam coders.
 
 ### Server (`server/`)

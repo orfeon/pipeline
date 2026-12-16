@@ -157,6 +157,23 @@
                   "inclusiveEndAt": {
                     "type": "string",
                     "title": "Inclusive End At"
+                  },
+                  "bounded": {
+                    "type": "boolean",
+                    "title": "Bounded",
+                    "description": "Read a past time range in a batch pipeline",
+                    "default": false
+                  },
+                  "exclusiveEndAt": {
+                    "type": "string",
+                    "title": "Exclusive End At",
+                    "description": "End of the time range of a bounded read. Set this or Inclusive End At"
+                  },
+                  "sliceDuration": {
+                    "type": "string",
+                    "title": "Slice Duration",
+                    "description": "Length of the time slices a bounded read takes in parallel, such as 10m",
+                    "default": "1h"
                   }
                 }
               },

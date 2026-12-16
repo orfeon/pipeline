@@ -1,0 +1,46 @@
+# Applies the changes a Spanner change stream recorded in a past time range to the tables of the same name in
+# another Spanner database, as a batch job. The change stream records whole rows:
+#   CREATE CHANGE STREAM MyChangeStream FOR ALL OPTIONS (value_capture_type = 'NEW_ROW')
+# The rows are written in no order. With interleaved tables or foreign keys, write the parent tables with a sink of
+# their own and let the sink of the child tables wait on it (waits); the child tables need ON DELETE CASCADE.
+# The range must be within the retention period of the change stream: pass it at launch with
+# args.from / args.until. To have each run continue from the last one, use system.state instead:
+# src/main/resources/server/docs/incremental.md
+system:
+  args:
+    from: "2026-01-01T00:00:00Z"        # inclusive
+    until: "2026-01-02T00:00:00Z"       # exclusive
+
+sources:
+  - name: changes
+    module: spanner
+    parameters:
+      projectId: myproject
+      instanceId: myinstance
+      databaseId: mydatabase
+      mode: changeDataCapture
+      priority: LOW
+      changeStream:
+        changeStreamName: MyChangeStream
+        bounded: true
+        inclusiveStartAt: "${args.from}"
+        exclusiveEndAt: "${args.until}"
+
+transforms:
+  - name: normalize
+    module: cdc
+    inputs: [changes]
+    parameters:
+      format: spanner
+      accumulate: true
+
+sinks:
+  - name: to_replica
+    module: spanner
+    inputs: [normalize]
+    parameters:
+      projectId: myproject
+      instanceId: myinstance
+      databaseId: myreplica
+      table: "${table}"
+      cdc: true
