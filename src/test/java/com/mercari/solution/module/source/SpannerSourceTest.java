@@ -86,4 +86,68 @@ public class SpannerSourceTest {
         Assertions.assertThrows(IllegalModuleException.class, () -> MPipeline.apply(pipeline, config));
     }
 
+    private static String changeStreamConfigJson(final String moduleFields, final String parameterFields, final String changeStreamFields) {
+        return """
+                {
+                  "sources": [
+                    {
+                      "name": "spanner",
+                      "module": "spanner",
+                      %s
+                      "parameters": {
+                        %s
+                        "projectId": "fake-project",
+                        "instanceId": "fake-instance",
+                        "databaseId": "fake-database",
+                        "changeStream": { %s }
+                      }
+                    }
+                  ]
+                }
+                """.formatted(moduleFields, parameterFields, changeStreamFields);
+    }
+
+    private static final String MODE_CDC = "\"mode\": \"changeDataCapture\",";
+
+    private String assemblyError(final String configJson) throws Exception {
+        final Config config = Config.load(configJson);
+        final IllegalModuleException e = Assertions.assertThrows(
+                IllegalModuleException.class, () -> MPipeline.apply(pipeline, config));
+        return e.getMessage();
+    }
+
+    /** The mode is read from the parameters, from the module, or from both: the change stream is validated in each case. */
+    @Test
+    public void testModeInParametersOrModule() throws Exception {
+        for(final String[] mode : new String[][]{{"", MODE_CDC}, {MODE_CDC, ""}, {MODE_CDC, MODE_CDC}}) {
+            final String message = assemblyError(changeStreamConfigJson(mode[0], mode[1], ""));
+            Assertions.assertTrue(message.contains("requires 'changeStreamName' parameter"), "unexpected message: " + message);
+        }
+    }
+
+    @Test
+    public void testDifferentModesThrow() throws Exception {
+        final String message = assemblyError(changeStreamConfigJson(MODE_CDC, "\"mode\": \"view\",", ""));
+        Assertions.assertTrue(message.contains("two different modes"), "unexpected message: " + message);
+    }
+
+    @Test
+    public void testBoundedChangeStreamParameters() throws Exception {
+        final String name = "\"changeStreamName\": \"CS\", ";
+        final String start = "\"inclusiveStartAt\": \"2024-01-01T00:00:00Z\", ";
+        final String[][] cases = {
+                {"\"exclusiveEndAt\": \"2024-01-02T00:00:00Z\"", "only with 'bounded: true'"},
+                {"\"bounded\": true", "requires 'inclusiveStartAt'"},
+                {start + "\"bounded\": true, \"inclusiveEndAt\": \"2024-01-02T00:00:00Z\", \"exclusiveEndAt\": \"2024-01-02T00:00:00Z\"", "must not set both"},
+                {start + "\"bounded\": true, \"exclusiveEndAt\": \"2999-01-01T00:00:00Z\"", "to be in the past"},
+                {start + "\"bounded\": true, \"exclusiveEndAt\": \"2023-01-01T00:00:00Z\"", "is after its end"},
+                {start + "\"bounded\": true, \"exclusiveEndAt\": \"yesterday\"", "illegal timestamp 'exclusiveEndAt'"},
+                {start + "\"bounded\": true, \"exclusiveEndAt\": \"2024-01-02T00:00:00Z\", \"sliceDuration\": \"soon\"", "illegal duration"},
+                {start + "\"bounded\": true, \"exclusiveEndAt\": \"2024-01-02T00:00:00Z\", \"sliceDuration\": \"1s\"", "use a longer slice duration"}};
+        for(final String[] c : cases) {
+            final String message = assemblyError(changeStreamConfigJson("", MODE_CDC, name + c[0]));
+            Assertions.assertTrue(message.contains(c[1]), "expected: " + c[1] + ", message: " + message);
+        }
+    }
+
 }

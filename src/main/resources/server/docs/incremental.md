@@ -245,6 +245,65 @@ a filter (`>= from AND < until`), where an empty range reads nothing by itself. 
 run is skipped only when none of them moved. A dry run assembles the whole config whatever the ranges are,
 and says that a run would be skipped.
 
+## The changes of a Spanner change stream
+
+A change stream carries what a query on a time column cannot see: deletes, and every state a row went
+through. The `spanner` source reads a past range of it in batch with `changeStream.bounded: true`
+([parameters](module/source/spanner.md#bounded-change-stream-read-batch)):
+
+```yaml
+system:
+  state:
+    store: gs://example-bucket/state/mydatabase_cdc.json
+    waits: [to_replica]
+    cursors:
+      cdc:
+        initial: "2026-01-01T00:00:00Z"
+        next: "${utils.datetime.currentTimestamp(-1, 'MINUTES', 'MINUTES')}"
+
+sources:
+  - name: changes
+    module: spanner
+    parameters:
+      projectId: myproject
+      instanceId: myinstance
+      databaseId: mydatabase
+      mode: changeDataCapture
+      changeStream:
+        changeStreamName: MyChangeStream
+        bounded: true
+        inclusiveStartAt: "${state.cdc.from}"
+        exclusiveEndAt: "${state.cdc.until}"
+
+transforms:
+  - name: normalize
+    module: cdc
+    inputs: [changes]
+    parameters:
+      format: spanner
+      accumulate: true                # the last change of each row
+
+sinks:
+  - name: to_replica
+    module: spanner
+    inputs: [normalize]
+    parameters:
+      projectId: myproject
+      instanceId: myinstance
+      databaseId: myreplica
+      table: "${table}"
+      cdc: true
+```
+
+- The changes are read in no order, hence `accumulate: true`. It needs a change stream that records whole rows
+  (`value_capture_type = 'NEW_ROW'`): the default records only the changed columns, and those changed by the
+  earlier changes of a row would be lost.
+- The boundary is the commit timestamp, and a change stream returns every change committed up to the end of the
+  range: no lag is needed for late rows. The minute above only keeps the end in the past.
+- `initial` must not be before the change stream was created, and the runs must stay within its retention
+  period (7 days by default). A position older than that makes the job fail, and the changes that are gone
+  have to be recovered in another way (a full read of the table).
+
 ## Conditions the config has to meet
 
 None of these is checked for you.

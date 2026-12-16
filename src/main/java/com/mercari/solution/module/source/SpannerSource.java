@@ -14,7 +14,10 @@ import com.mercari.solution.util.cloud.google.SpannerUtil;
 import com.mercari.solution.util.domain.file.ResourceUtil;
 import com.mercari.solution.util.pipeline.MicroBatch;
 import com.mercari.solution.util.pipeline.OptionUtil;
+import com.mercari.solution.util.pipeline.cdc.SpannerBoundedChangeStreamRead;
 import com.mercari.solution.util.pipeline.cdc.SpannerChangeCapture;
+import com.mercari.solution.util.pipeline.cdc.SpannerChangeStreamQuery;
+import com.mercari.solution.util.pipeline.outbound.Durations;
 import com.mercari.solution.util.schema.StructSchemaUtil;
 import org.apache.beam.sdk.coders.SerializableCoder;
 import org.apache.beam.sdk.coders.VarLongCoder;
@@ -180,12 +183,19 @@ public class SpannerSource extends Source {
 
         private static class ChangeStreamParameter implements Serializable {
 
+            private static final String DEFAULT_SLICE_DURATION = "1h";
+
             private String changeStreamName;
             private String metadataInstance;
             private String metadataDatabase;
             private String metadataTable;
             private String inclusiveStartAt;
             private String inclusiveEndAt;
+
+            // for the bounded read
+            private Boolean bounded;
+            private String exclusiveEndAt;
+            private String sliceDuration;
 
             public List<String> validate(
                     String name,
@@ -195,11 +205,69 @@ public class SpannerSource extends Source {
                 if(this.changeStreamName == null) {
                     errorMessages.add("spanner source module[" + name + "].changeStream requires 'changeStreamName' parameter");
                 }
+                final String prefix = "spanner source module[" + name + "].changeStream";
+                if(!isBounded()) {
+                    if(exclusiveEndAt != null || sliceDuration != null) {
+                        errorMessages.add(prefix + " supports 'exclusiveEndAt' and 'sliceDuration' only with 'bounded: true'");
+                    }
+                    return errorMessages;
+                }
+                if(inclusiveStartAt == null) {
+                    errorMessages.add(prefix + " requires 'inclusiveStartAt' parameter with 'bounded: true'");
+                }
+                if(inclusiveEndAt != null && exclusiveEndAt != null) {
+                    errorMessages.add(prefix + " must not set both 'inclusiveEndAt' and 'exclusiveEndAt'");
+                }
+                if(metadataInstance != null || metadataDatabase != null || metadataTable != null) {
+                    LOG.warn("{} ignores the metadata parameters: the bounded read needs no metadata table", prefix);
+                }
+                if(errorMessages.isEmpty()) {
+                    try {
+                        createBoundedRead(null);
+                    } catch (final IllegalArgumentException e) {
+                        errorMessages.add(prefix + " " + e.getMessage());
+                    }
+                }
                 return errorMessages;
+            }
+
+            private boolean isBounded() {
+                return Boolean.TRUE.equals(bounded);
+            }
+
+            private SpannerBoundedChangeStreamRead createBoundedRead(final SpannerBoundedChangeStreamRead.ChangeStreamQuery query) {
+                final Timestamp now = Timestamp.now();
+                final Timestamp end;
+                if(exclusiveEndAt != null) {
+                    end = parseTimestamp("exclusiveEndAt", exclusiveEndAt);
+                } else if(inclusiveEndAt != null) {
+                    end = SpannerBoundedChangeStreamRead.exclusiveEnd(parseTimestamp("inclusiveEndAt", inclusiveEndAt));
+                } else {
+                    end = now;
+                }
+                // the query of a range that is not over yet would keep a worker waiting until it is
+                if(end.compareTo(now) > 0) {
+                    throw new IllegalArgumentException("requires the end of the range to be in the past with 'bounded: true'. end: "
+                            + Optional.ofNullable(exclusiveEndAt).orElse(inclusiveEndAt) + ", now: " + now);
+                }
+                return SpannerBoundedChangeStreamRead.of(
+                        query, parseTimestamp("inclusiveStartAt", inclusiveStartAt), end,
+                        Durations.parse(Optional.ofNullable(sliceDuration).orElse(DEFAULT_SLICE_DURATION)));
+            }
+
+            private static Timestamp parseTimestamp(final String field, final String text) {
+                try {
+                    return Timestamp.parseTimestamp(text);
+                } catch (final RuntimeException e) {
+                    throw new IllegalArgumentException("has an illegal timestamp '" + field + "': " + text, e);
+                }
             }
 
             public void setDefaults(Parameters parentParameters) {
 
+                if(isBounded()) {
+                    return;
+                }
                 if(this.metadataInstance == null) {
                     this.metadataInstance = parentParameters.instanceId;
                 }
@@ -251,6 +319,7 @@ public class SpannerSource extends Source {
             }
 
             switch (mode) {
+                case streaming -> errorMessages.add("spanner source module[" + name + "] does not support mode: streaming");
                 case microBatch -> {
                     if(microBatch == null) {
                         errorMessages.add("spanner source module[" + name + "] requires 'microBatch' parameter if mode is 'microBatch'");
@@ -260,7 +329,7 @@ public class SpannerSource extends Source {
                 }
                 case changeDataCapture -> {
                     if(changeStream == null) {
-                        errorMessages.add("spanner source module[" + name + "] requires 'changeStream' parameter if mode is 'changeStream'");
+                        errorMessages.add("spanner source module[" + name + "] requires 'changeStream' parameter if mode is 'changeDataCapture'");
                     } else {
                         errorMessages.addAll(changeStream.validate(name, this));
                     }
@@ -326,10 +395,11 @@ public class SpannerSource extends Source {
             final MErrorHandler errorHandler) {
 
         final Parameters parameters = getParameters(Parameters.class);
+        parameters.mode = resolveMode(parameters.mode);
         parameters.validate(getName());
         parameters.setDefaults();
 
-        return switch (getMode()) {
+        return switch (parameters.mode) {
             case batch -> {
                 if(parameters.tables != null) {
                     yield expandAllTables(begin, parameters);
@@ -353,17 +423,18 @@ public class SpannerSource extends Source {
                 yield MCollectionTuple
                         .of(output, outputSchema);
             }
-            case microBatch -> {
-                yield null;
-            }
+            case microBatch -> throw new IllegalModuleException(
+                    "spanner source module[" + getName() + "] does not implement mode: microBatch yet");
             case changeDataCapture -> {
                 final Schema outputSchema = SpannerChangeCapture.schema();
 
                 final TupleTag<MElement> outputTag = new TupleTag<>() {};
                 final TupleTag<BadRecord> failuresTag = new TupleTag<>() {};
 
-                final PCollectionTuple outputs = begin
-                        .apply("ReadChangeStream", createDataChangeRecordSource(parameters))
+                final PCollection<DataChangeRecord> records = parameters.changeStream.isBounded()
+                        ? begin.apply("ReadBoundedChangeStream", createBoundedChangeStreamRead(parameters))
+                        : begin.apply("ReadChangeStream", createDataChangeRecordSource(parameters));
+                final PCollectionTuple outputs = records
                         .apply("ConvertToElement", ParDo
                                 .of(new DataChangeRecordToElementDoFn(outputSchema, getFailFast(), failuresTag))
                                 .withOutputTags(outputTag, TupleTagList.of(failuresTag)));
@@ -385,7 +456,26 @@ public class SpannerSource extends Source {
                 yield MCollectionTuple
                         .of(output, Schema.builder().build());
             }
-            default -> throw new IllegalArgumentException();
+            case streaming -> throw new IllegalModuleException(
+                    "spanner source module[" + getName() + "] does not support mode: streaming");
+        };
+    }
+
+    /**
+     * The mode is accepted at the module level, as in the other sources, and in the parameters, as this module
+     * documents it. The module level one is never null: without a declaration it is the default of the pipeline
+     * (batch or streaming), which says nothing about this module.
+     */
+    private Mode resolveMode(final Mode parametersMode) {
+        return switch (getMode()) {
+            case batch, streaming -> Optional.ofNullable(parametersMode).orElse(Mode.batch);
+            case microBatch, changeDataCapture, view -> {
+                if(parametersMode != null && !parametersMode.equals(getMode())) {
+                    throw new IllegalModuleException("spanner source module[" + getName() + "] has two different modes. mode: "
+                            + getMode() + ", parameters.mode: " + parametersMode);
+                }
+                yield getMode();
+            }
         };
     }
 
@@ -875,9 +965,21 @@ public class SpannerSource extends Source {
         }
     }
 
-    private static SpannerIO.ReadChangeStream createDataChangeRecordSource(
-            final Parameters parameters) {
+    private SpannerBoundedChangeStreamRead createBoundedChangeStreamRead(final Parameters parameters) {
+        try {
+            SpannerChangeStreamQuery.validate(
+                    parameters.projectId, parameters.instanceId, parameters.databaseId,
+                    parameters.changeStream.changeStreamName, parameters.emulator);
+        } catch (final IllegalArgumentException e) {
+            throw new IllegalModuleException(
+                    "spanner source module[" + getName() + "].changeStream with 'bounded: true' " + e.getMessage(), e);
+        }
+        return parameters.changeStream.createBoundedRead(new SpannerChangeStreamQuery(
+                createChangeStreamSpannerConfig(parameters), parameters.changeStream.changeStreamName,
+                parameters.priority, getJobName()));
+    }
 
+    private static SpannerConfig createChangeStreamSpannerConfig(final Parameters parameters) {
         SpannerConfig spannerConfig = SpannerConfig.create()
                 .withProjectId(parameters.projectId)
                 .withInstanceId(parameters.instanceId)
@@ -890,6 +992,13 @@ public class SpannerSource extends Source {
             spannerConfig = spannerConfig
                     .withHost(ValueProvider.StaticValueProvider.of(SpannerUtil.SPANNER_HOST_BATCH));
         }
+        return spannerConfig;
+    }
+
+    private static SpannerIO.ReadChangeStream createDataChangeRecordSource(
+            final Parameters parameters) {
+
+        final SpannerConfig spannerConfig = createChangeStreamSpannerConfig(parameters);
 
         SpannerIO.ReadChangeStream readChangeStream = SpannerIO.readChangeStream()
                 .withSpannerConfig(spannerConfig)
