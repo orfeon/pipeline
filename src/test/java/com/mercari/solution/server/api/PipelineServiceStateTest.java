@@ -1,0 +1,82 @@
+package com.mercari.solution.server.api;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mercari.solution.util.cloud.VersionedObjectStore;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+/**
+ * {@code system.state} in the server's run / dry run: a dry run reads the store, reports the range and what
+ * the commit covers, and commits nothing; a run that is not dry is a real run and moves the positions.
+ */
+public class PipelineServiceStateTest {
+
+    private static final VersionedObjectStore.MemoryStore STORE = VersionedObjectStore.memory();
+
+    private static String config(final String store) {
+        return """
+                system:
+                  state:
+                    store: "%s"
+                    waits: [check]
+                    cursors:
+                      window:
+                        initial: "2026-01-01T00:00:00Z"
+                        next: "2026-02-01T00:00:00Z"
+                sources:
+                  - name: input
+                    module: create
+                    parameters:
+                      type: element
+                      schema: {fields: [{name: from, type: string}]}
+                      elements: [{from: "${state.window.from}"}]
+                sinks:
+                  - name: log
+                    module: debug
+                    inputs: [input]
+                actions:
+                  - name: check
+                    module: storage
+                    waits: [input]
+                    parameters:
+                      output: "%s.marker"
+                      content: "${state.window.until}"
+                      ifGenerationMatch: 0
+                """.formatted(store, store);
+    }
+
+    @Test
+    public void testDryRunReportsTheRangeAndCommitsNothing() {
+        final String store = "memory://pipeline-service-state/dry.json";
+        final PipelineService.RunResult result = PipelineService.run(config(store), null, true);
+        Assertions.assertFalse(result.isError, result.responseText);
+
+        final JsonObject state = JsonParser.parseString(result.responseText).getAsJsonObject().getAsJsonObject("state");
+        Assertions.assertEquals(store, state.get("store").getAsString());
+        Assertions.assertFalse(state.get("exists").getAsBoolean());
+        final JsonObject window = state.getAsJsonObject("cursors").getAsJsonObject("window");
+        Assertions.assertEquals("2026-01-01T00:00:00Z", window.get("from").getAsString());
+        Assertions.assertEquals("2026-02-01T00:00:00Z", window.get("until").getAsString());
+        Assertions.assertTrue(window.get("moved").getAsBoolean());
+        Assertions.assertEquals("[\"check\",\"input\"]", state.getAsJsonArray("waited").toString());
+        // the debug sink is not waited for, and the answer says so
+        Assertions.assertEquals("[\"log\"]", state.getAsJsonArray("notWaited").toString());
+
+        Assertions.assertNull(STORE.get(store));
+        Assertions.assertNull(STORE.get(store + ".marker"));
+    }
+
+    @Test
+    public void testRunCommits() {
+        final String store = "memory://pipeline-service-state/run.json";
+        final PipelineService.RunResult result = PipelineService.run(config(store), null, false);
+        Assertions.assertFalse(result.isError, result.responseText);
+        Assertions.assertTrue(JsonParser.parseString(result.responseText).getAsJsonObject().has("state"), result.responseText);
+
+        Assertions.assertEquals("2026-02-01T00:00:00Z", STORE.get(store + ".marker"));
+        final JsonObject stored = JsonParser.parseString(STORE.get(store)).getAsJsonObject();
+        Assertions.assertEquals("2026-02-01T00:00:00Z", stored.getAsJsonObject("cursors").get("window").getAsString());
+    }
+
+}

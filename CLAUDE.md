@@ -69,6 +69,11 @@ caller, who only supplies `BIGQUERY_PROC_PARAM.*` values (`docs → deploy/bigqu
   only (`ArgsStorage`: one small `gs://` object, plain value, read once per load and frozen into the launched
   config; refused in a config brought in by `system.imports`, which the running process loads again). With `waits: [sinks.*]` (every sink) and the storage action's `ifGenerationMatch` this is the
   incremental-batch pattern — user guide `docs → incremental.md`, design `docs/design/incremental-state.md`.
+- `system.state` (`config/StateConfig` → `config/State`, commit step `module/StateCommit`) declares that pattern:
+  cursors kept in one `gs://` JSON object, read once per load after the args, `${state.<cursor>.from|until}`
+  substituted over the config text (left unresolved in `getLaunchContent()`: the job reads the store itself),
+  committed by a pipeline step gated on `state.waits` with a generation precondition. Batch only, single task.
+  The step is registered as `system.state`, a reserved name of `waits` next to `sinks.*`.
 - `system.imports` can compose config from other files.
 - `ModuleConfig` (base of `SourceConfig`/`TransformConfig`/`SinkConfig`/`ActionConfig`) common fields: `name`, `module`,
   `parameters`, `inputs`, `tags`, `waits`, `sideInputs`, `logs`, `ignore`, `failFast`, `outputFailure`,
@@ -269,7 +274,7 @@ server test (`mvn test -Pserver -Djib.skip=true -Dtest=DocSectionsTest`), which 
   [screen-dsl.md](docs/design/screen-dsl.md) / [screen-engine.md](docs/design/screen-engine.md) (the `screen` transform),
   [evaluation-dsl.md](docs/design/evaluation-dsl.md) / [evaluation-engine.md](docs/design/evaluation-engine.md) (the `evaluation` transform),
   [profile-dsl.md](docs/design/profile-dsl.md) / [profile-engine.md](docs/design/profile-engine.md) (the `profile` transform — stage 1 implemented, in `util/pipeline/profile/`),
-  [incremental-state.md](docs/design/incremental-state.md) (incremental batch position / `system.state` — proposal, not implemented).
+  [incremental-state.md](docs/design/incremental-state.md) (incremental batch position / `system.state` — phases 0–2a implemented, the rest proposed).
   New design documents go here, not in `docs/developer/`.
 - `docs/images/` — images referenced by the root README.
 - `examples/` — runnable example configs (`examples/README.md` indexes them by use case).

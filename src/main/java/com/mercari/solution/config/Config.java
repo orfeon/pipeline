@@ -38,6 +38,7 @@ public class Config implements Serializable {
     private transient String launchContent;
     private transient Map<String, String> envArgs;
     private transient boolean importsReadEnvironment;
+    private transient State state;
     private String resource;
 
     // system
@@ -128,6 +129,9 @@ public class Config implements Serializable {
      * their declaration and their {@code ${args.<name>}} placeholders, for the process that runs the config to
      * resolve against its own environment. {@link #getContent} states what this process resolved them to.
      */
+    // The positions of system.state are not settled either: ${state.*} and the declaration stay as written,
+    // and the process that runs the config reads the store itself, so that the generation its commit is
+    // conditioned on is the one of the positions it started from.
     public String getLaunchContent() {
         return launchContent != null ? launchContent : content;
     }
@@ -138,6 +142,14 @@ public class Config implements Serializable {
      */
     public Map<String, String> getEnvArgs() {
         return envArgs != null ? envArgs : Map.of();
+    }
+
+    /**
+     * {@code system.state} as this load resolved it: the range of each cursor and what the commit needs. Null
+     * when the config declares none.
+     */
+    public State getState() {
+        return state;
     }
 
     /** True when an arg of this config, or of a config it imports, comes from the environment. */
@@ -200,6 +212,8 @@ public class Config implements Serializable {
         private String context;
         private List<Import> imports;
         private Failure failure;
+        // as declared (args substituted); what a load resolved it to is Config#getState
+        private StateConfig state;
 
         public Map<String, String> getArgs() {
             return args;
@@ -215,6 +229,10 @@ public class Config implements Serializable {
 
         public Failure getFailure() {
             return failure;
+        }
+
+        public StateConfig getState() {
+            return state;
         }
 
         public List<String> validate() {
@@ -354,17 +372,20 @@ public class Config implements Serializable {
 
     /** @param env the environment {@code ${env.<NAME>}} reads in args values, instead of this process's own. */
     public static Config load(final String configParam, final String context, final Format format, final Map<String, String> args, final Map<String, String> env) throws IOException {
-        return load(configParam, context, format, args, env, false);
+        return load(configParam, context, format, args, env, false, null);
     }
 
-    /** @param imported true for a config that {@code system.imports} of another brings in */
-    private static Config load(final String configParam, final String context, final Format format, final Map<String, String> args, final Map<String, String> env, final boolean imported) throws IOException {
+    /**
+     * @param imported  true for a config that {@code system.imports} of another brings in
+     * @param inherited the state of the config that imports this one, null when there is none
+     */
+    private static Config load(final String configParam, final String context, final Format format, final Map<String, String> args, final Map<String, String> env, final boolean imported, final State inherited) throws IOException {
         final String content = readContent(configParam);
         if(content == null) {
             // a subscription config resource with no message available yields an empty pipeline
             return empty();
         }
-        return parse(content, context, format, args, env, imported);
+        return parse(content, context, format, args, env, imported, inherited);
     }
 
     /**
@@ -434,10 +455,10 @@ public class Config implements Serializable {
 
     /** @param env the environment {@code ${env.<NAME>}} reads in args values, instead of this process's own. */
     public static Config parse(final String configText, final String context, final Format format, final Map<String, String> templateArgs, final Map<String, String> env) {
-        return parse(configText, context, format, templateArgs, env, false);
+        return parse(configText, context, format, templateArgs, env, false, null);
     }
 
-    private static Config parse(final String configText, final String context, final Format format, final Map<String, String> templateArgs, final Map<String, String> env, final boolean imported) {
+    private static Config parse(final String configText, final String context, final Format format, final Map<String, String> templateArgs, final Map<String, String> env, final boolean imported, final State inherited) {
         try {
             JsonObject jsonObject = convertConfigJson(configText, format);
 
@@ -446,8 +467,10 @@ public class Config implements Serializable {
             final Map<String, String> moduleArgs;
             final Map<String, String> envArgs;
             final String launchContent;
+            final State state;
             try {
                 final JsonObject declared = jsonObject;
+                State.checkArgs(declared, templateArgs, inherited != null);
                 // An imported config is loaded again by the process that runs the launched config: what its
                 // args read from storage would not be the values this load froze, so they do not read it.
                 final ResolvedArgs resolved = resolveArgs(declared, templateArgs, env,
@@ -456,7 +479,21 @@ public class Config implements Serializable {
                 envArgs = resolved.envArgs();
                 jsonObject = substituteArgs(declared, moduleArgs); // evaluated once: templated args (dates, uuids) stay consistent
                 writeResolvedArgs(jsonObject, moduleArgs);
-                launchContent = envArgs.isEmpty() ? null : launchContent(declared, moduleArgs, envArgs.keySet());
+                final String envLaunchContent = envArgs.isEmpty() ? null : launchContent(declared, moduleArgs, envArgs.keySet());
+                // After the args, so that the store path and the next positions can use them. The positions are
+                // read once, here, and substituted as literals; the content handed to another process keeps the
+                // placeholders, for that process to read the store itself (see getLaunchContent).
+                state = State.load(jsonObject, env, imported);
+                if(state != null) {
+                    launchContent = envLaunchContent != null ? envLaunchContent : jsonObject.toString();
+                    jsonObject = state.substitute(jsonObject);
+                } else {
+                    launchContent = envLaunchContent;
+                    if(inherited != null) {
+                        // the modules of an imported config take the ranges of the config that imports it
+                        jsonObject = inherited.substitute(jsonObject);
+                    }
+                }
             } catch (Throwable e) {
                 throw new IllegalModuleException("", "pipeline", e);
             }
@@ -513,7 +550,8 @@ public class Config implements Serializable {
             for(final Import i : config.getSystem().getImports()) {
                 for(final String path : i.getFiles()) {
                     final String configPath = (i.getBase() == null ? "" : i.getBase()) + path;
-                    final Config importConfig = load(configPath, config.system.context, format, i.args, env, true);
+                    final Config importConfig = load(configPath, config.system.context, format, i.args, env, true,
+                            state != null ? state : inherited);
                     config.importsReadEnvironment = config.importsReadEnvironment || importConfig.readsEnvironment();
                     if(importConfig.getSources() != null) {
                         sources.addAll(importConfig.getSources()
@@ -567,6 +605,7 @@ public class Config implements Serializable {
             config.content = jsonObject.toString();
             config.launchContent = launchContent;
             config.envArgs = envArgs;
+            config.state = state;
 
             return config;
         } catch (Throwable e) {

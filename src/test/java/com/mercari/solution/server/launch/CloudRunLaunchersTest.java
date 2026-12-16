@@ -178,6 +178,53 @@ public class CloudRunLaunchersTest {
                 job.get("consoleUrl").getAsString());
     }
 
+    /** Tasks sharing a config would each decide a range and commit it: refused before a job is started. */
+    @Test
+    public void testCloudRunJobWithStateTakesOneTask() throws Exception {
+        final String config = """
+                system:
+                  state:
+                    store: memory://launch-state/tasks.json
+                    waits: [out]
+                    cursors:
+                      window:
+                        initial: "2026-01-01T00:00:00Z"
+                        next: "2026-02-01T00:00:00Z"
+                sources:
+                  - name: in
+                    module: create
+                    parameters:
+                      elements: ["${state.window.from}"]
+                sinks:
+                  - name: out
+                    module: debug
+                    inputs: [in]
+                """;
+        final CloudRunJobLauncher launcher = new CloudRunJobLauncher(client(), new ConfigStager((path, content) -> {}));
+        final Config loaded = Config.load(config, null, Config.Format.yaml, Map.of());
+        final LaunchDefaults defaults = LaunchDefaults.of(Map.of(
+                "MERCARI_PIPELINE_LAUNCH_PROJECT", "p",
+                "MERCARI_PIPELINE_LAUNCH_REGION", "asia-northeast1",
+                "MERCARI_PIPELINE_LAUNCH_DIRECT_JOB", "mp-job"));
+
+        final JsonObject several = new JsonObject();
+        several.addProperty("taskCount", 2);
+        final IllegalArgumentException e = Assertions.assertThrows(IllegalArgumentException.class,
+                () -> launcher.launch(new LaunchRequest(loaded, several, null, "alice@example.com", defaults)));
+        Assertions.assertTrue(e.getMessage().contains("system.state cannot be used in a job that runs several tasks"), e.getMessage());
+        Assertions.assertTrue(received().isEmpty(), "no job was started");
+
+        final JsonObject one = new JsonObject();
+        one.addProperty("taskCount", 1);
+        launcher.launch(new LaunchRequest(loaded, one, null, "alice@example.com", defaults));
+        // the job reads the store itself: it is handed the declaration and the placeholders
+        final String configArg = received().get(0).body().getAsJsonObject("overrides").getAsJsonArray("containerOverrides")
+                .get(0).getAsJsonObject().getAsJsonArray("args").get(0).getAsString();
+        final String decoded = new String(Base64.getDecoder().decode(configArg.substring("--config=data:".length())), StandardCharsets.UTF_8);
+        Assertions.assertTrue(decoded.contains("${state.window.from}"), decoded);
+        Assertions.assertTrue(decoded.contains("memory://launch-state/tasks.json"), decoded);
+    }
+
     @Test
     public void testCloudRunJobParametersOverrideEnvAndStageConfig() throws Exception {
         final List<String[]> staged = new ArrayList<>();

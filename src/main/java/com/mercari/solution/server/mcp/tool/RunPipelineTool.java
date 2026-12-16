@@ -25,6 +25,10 @@ import jakarta.servlet.ServletContext;
         'error', 'error.messages' lists the reasons per step, and 'featurePlans' / 'spec' are still returned.
         'args' in the response holds the template arguments the config was assembled with (its defaults
         overridden by the 'args' parameter).
+        For a config that declares system.state, 'state' holds the range each cursor takes ('cursors': from,
+        until) and what the commit of the positions waits for ('waited') and does not ('notWaited': sinks and
+        actions that can still fail after the positions moved). A dry run reads the store and commits
+        nothing; a run that is not dry is a real run and moves the positions.
         Results are returned in JSON format. If the pipeline definition has errors, the error content is
         output in 'error' attribute: 'error.message' (and 'error.messages') is the reason, first; when an
         API call failed, 'error.causes' holds the exception chain (with context such as the query text) and
@@ -74,6 +78,10 @@ import jakarta.servlet.ServletContext;
             "args": {
               "type": "object",
               "description": "the resolved template arguments (config defaults overridden by the request's args)"
+            },
+            "state": {
+              "type": "object",
+              "description": "only with system.state: store, generation, exists, cursors {name: {type, from, until, moved}}, waits, waited, notWaited, after, failFastFalse"
             },
             "featurePlans": {
               "type": "array",

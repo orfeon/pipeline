@@ -120,6 +120,72 @@
           "description": "Config (path or text) to assemble instead when assembling this pipeline throws."
         }
       }
+    },
+    "state": {
+      "type": "object",
+      "title": "State",
+      "description": "Positions a batch pipeline keeps between runs: read when the config is loaded, put in the config as ${state.<cursor>.from} / ${state.<cursor>.until}, and stored once the steps named in waits have completed. Batch only, single task.",
+      "properties": {
+        "store": {
+          "type": "string",
+          "title": "Store",
+          "description": "The Cloud Storage object the positions are kept in (gs://bucket/object). One object per pipeline."
+        },
+        "waits": {
+          "type": "array",
+          "title": "Waits",
+          "description": "The steps (sinks or actions) whose completion commits the positions; sinks.* for every sink. No default.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cursors": {
+          "type": "object",
+          "title": "Cursors",
+          "description": "The positions, by name (letters, digits and _).",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "title": "Type",
+                "description": "What the positions are, and how they are ordered. Default: timestamp.",
+                "enum": [
+                  "timestamp",
+                  "date",
+                  "integer",
+                  "string"
+                ]
+              },
+              "initial": {
+                "type": [
+                  "string",
+                  "number"
+                ],
+                "title": "Initial",
+                "description": "The position before any run has committed."
+              },
+              "next": {
+                "type": [
+                  "string",
+                  "number"
+                ],
+                "title": "Next",
+                "description": "The position this run commits. A template evaluated once, when the config is loaded: it reads the utils functions and, as ${from}, the position committed before this run."
+              }
+            },
+            "required": [
+              "initial",
+              "next"
+            ]
+          }
+        }
+      },
+      "required": [
+        "store",
+        "waits",
+        "cursors"
+      ]
     }
   }
 }

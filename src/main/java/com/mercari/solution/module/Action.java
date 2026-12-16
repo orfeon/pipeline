@@ -620,7 +620,8 @@ public class Action extends Module<MCollectionTuple> {
 
     }
 
-    private static MElement createEnvelope(
+    // shared with the commit of system.state (StateCommit), whose result is the same record
+    static MElement createEnvelope(
             final String service,
             final ActionResult result,
             final Instant startedAt,

@@ -205,6 +205,11 @@ public class PipelineService {
                 new java.util.TreeMap<>(config.getArgs()).forEach(resolvedArgs::addProperty);
                 responseJson.add("args", resolvedArgs);
             }
+            // system.state: the range each cursor takes and what the commit waits for. A dry run reads the store and
+            // commits nothing; a run that is not dry has committed by now.
+            if(config.getState() != null) {
+                responseJson.add("state", config.getState().toJson(config));
+            }
             if(!planErrors.isEmpty()) {
                 final JsonObject error = new JsonObject();
                 error.addProperty("message", String.join("\n", planErrors));

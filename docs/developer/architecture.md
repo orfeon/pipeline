@@ -25,6 +25,14 @@ any module whose dependencies are already available in the `outputs` map (`name 
   every non-ignored sink of the config (in a sink: every other one). It is expanded once all of them are in
   `executedModuleNames`; a sink that was built and registered no output is an assembly error naming it, not
   a silent omission.
+- **`system.state`** (`config/State`, `module/StateCommit`, `MPipeline.setStateResult`) — when the config
+  declares positions kept between runs, `Config.parse` reads the store once (after the args), substitutes
+  `${state.<cursor>.from|until}` over the config text and keeps the result as `Config.getState()`; the
+  launch content keeps the declaration and the placeholders, for the process that runs the config to read
+  the store itself. The commit is built by the loop like a module — once every name of `state.waits` is in
+  `outputs` — and registered under the reserved name `system.state`, so another step can wait on it. It
+  writes the store on the condition that the object is still at the generation the load read
+  (`util/cloud/VersionedObjectStore`). Design: `docs/design/incremental-state.md` §3.
 - Built module outputs are registered under `<name>` (and extra tagged outputs as additional keys), and the
   name is added to `executedModuleNames`.
 - The loop continues until every module is built. If a full pass adds nothing new, it throws
