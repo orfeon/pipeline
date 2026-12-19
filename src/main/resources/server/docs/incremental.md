@@ -308,6 +308,30 @@ sinks:
   period (7 days by default). A position older than that makes the job fail, and the changes that are gone
   have to be recovered in another way (a full read of the table).
 
+To bring BigQuery tables up to date instead, replace the transform and the sink by the following, and name
+`to_bigquery` in `state.waits`. The changes of a run are applied with one `MERGE` per table, limited to the partitions
+of the changed rows (the change stream needs `value_capture_type = 'NEW_ROW_AND_OLD_VALUES'`, see
+[Batch apply with MERGE](module/sink/bigquery.md#batch-apply-with-merge)):
+
+```yaml
+transforms:
+  - name: normalize
+    module: cdc
+    inputs: [changes]
+    parameters:
+      format: spanner                 # no accumulate
+
+sinks:
+  - name: to_bigquery
+    module: bigquery
+    inputs: [normalize]
+    parameters:
+      table: "myproject.mydataset.${table}"
+      cdc: true
+      method: FILE_LOADS
+      mergePartitionFilter: true
+```
+
 ## Conditions the config has to meet
 
 None of these is checked for you.

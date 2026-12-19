@@ -104,7 +104,7 @@ sinks:
     description: Sends input data as events to the Auxia platform via its ingestion API.
     tags: [sink, auxia, batch, streaming, event, api]
   - title: bigquery
-    description: Writes input data to Google BigQuery tables. Supports multiple write methods (FILE_LOADS, STREAMING_INSERTS, STORAGE_WRITE_API, STORAGE_API_AT_LEAST_ONCE), dynamic destination tables via FreeMarker templates, time partitioning, clustering, primary key, schema update options, auto-sharding, KMS encryption, failure handling, and a CDC apply mode that upserts/deletes rows from unified change records (cdc transform output) via the Storage Write API _CHANGE_TYPE pseudocolumn.
+    description: Writes input data to Google BigQuery tables. Supports multiple write methods (FILE_LOADS, STREAMING_INSERTS, STORAGE_WRITE_API, STORAGE_API_AT_LEAST_ONCE), dynamic destination tables via FreeMarker templates, time partitioning, clustering, primary key, schema update options, auto-sharding, KMS encryption, failure handling, and a CDC apply mode that upserts/deletes rows from unified change records (cdc transform output) via the Storage Write API _CHANGE_TYPE pseudocolumn or, in batch, with one MERGE per table that can be limited to the partitions of the changed rows.
     tags: [sink, bigquery, batch, streaming, gcp, sql, cdc, upsert]
   - title: bigtable
     description: Writes, updates, or deletes cells and rows in Google Cloud Bigtable. Supports flexible row key generation with FreeMarker templates, multiple column families and qualifiers, per-record dynamic mutation operations, cell timestamp control, flow control, and batching.

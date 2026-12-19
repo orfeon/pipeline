@@ -4,6 +4,7 @@ import com.mercari.solution.MPipeline;
 import com.mercari.solution.config.Config;
 import com.mercari.solution.module.IllegalModuleException;
 import org.apache.beam.sdk.testing.TestPipeline;
+import com.mercari.solution.util.pipeline.cdc.ChangeRecord;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -175,16 +176,16 @@ public class PostgresSinkTest {
 
     @Test
     public void testPadSequence() {
-        Assertions.assertEquals("00000000000000ff/0000000000000001", PostgresSink.padSequence("ff/1"));
-        Assertions.assertEquals("0000000000000000", PostgresSink.padSequence("0"));
+        Assertions.assertEquals("00000000000000ff/0000000000000001", ChangeRecord.padSequence("ff/1"));
+        Assertions.assertEquals("0000000000000000", ChangeRecord.padSequence("0"));
         // padded values compare as ChangeRecord.compareSequence does
-        Assertions.assertTrue(PostgresSink.padSequence("100/1").compareTo(PostgresSink.padSequence("ff/2")) > 0);
-        Assertions.assertTrue(PostgresSink.padSequence("ff/2").compareTo(PostgresSink.padSequence("ff/10")) < 0);
-        Assertions.assertTrue(PostgresSink.padSequence("ff").compareTo(PostgresSink.padSequence("ff/0")) < 0);
+        Assertions.assertTrue(ChangeRecord.padSequence("100/1").compareTo(ChangeRecord.padSequence("ff/2")) > 0);
+        Assertions.assertTrue(ChangeRecord.padSequence("ff/2").compareTo(ChangeRecord.padSequence("ff/10")) < 0);
+        Assertions.assertTrue(ChangeRecord.padSequence("ff").compareTo(ChangeRecord.padSequence("ff/0")) < 0);
         // upper-case hex (allowed by ChangeRecord) is canonicalized so the C-collation compare stays numeric
-        Assertions.assertEquals(PostgresSink.padSequence("ff/1"), PostgresSink.padSequence("FF/1"));
-        Assertions.assertTrue(PostgresSink.padSequence("FF/1").compareTo(PostgresSink.padSequence("a0/1")) > 0);
-        Assertions.assertThrows(IllegalArgumentException.class, () -> PostgresSink.padSequence("xyz"));
+        Assertions.assertEquals(ChangeRecord.padSequence("ff/1"), ChangeRecord.padSequence("FF/1"));
+        Assertions.assertTrue(ChangeRecord.padSequence("FF/1").compareTo(ChangeRecord.padSequence("a0/1")) > 0);
+        Assertions.assertThrows(IllegalArgumentException.class, () -> ChangeRecord.padSequence("xyz"));
     }
 
 }

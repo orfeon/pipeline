@@ -14,6 +14,7 @@ import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -530,6 +531,26 @@ public class ChangeRecord implements Serializable {
             }
         }
         return 0;
+    }
+
+    /**
+     * The change record sequence ({@code hex/hex/...}) lower-cased and left-padded per section
+     * so that a binary text comparison in SQL orders it like {@link #compareSequence}
+     * (which parses hex case-insensitively).
+     */
+    public static String padSequence(final String sequence) {
+        if(!isValidSequence(sequence)) {
+            throw new IllegalArgumentException("illegal change record sequence: " + sequence);
+        }
+        final String[] sections = sequence.toLowerCase(Locale.ROOT).split("/");
+        final StringBuilder sb = new StringBuilder();
+        for(final String section : sections) {
+            if(!sb.isEmpty()) {
+                sb.append('/');
+            }
+            sb.append("0".repeat(Math.max(0, 16 - section.length()))).append(section);
+        }
+        return sb.toString();
     }
 
     public static Op getOp(final MElement element) {

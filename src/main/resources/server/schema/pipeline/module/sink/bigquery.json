@@ -52,6 +52,17 @@
           "enum": ["skip", "fail"],
           "default": "skip"
         },
+        "mergePartitionFilter": {
+          "type": "boolean",
+          "title": "Merge partition filter",
+          "description": "(cdc mode with method FILE_LOADS) Limit the MERGE to the partitions the changed rows are in. Needs change records with old values and without accumulate",
+          "default": false
+        },
+        "stagingDataset": {
+          "type": "string",
+          "title": "Staging dataset",
+          "description": "(cdc mode with method FILE_LOADS) Dataset of the staging table. Default: the dataset of table"
+        },
         "partitioning": {
           "type": "string",
           "title": "Partitioning Unit",

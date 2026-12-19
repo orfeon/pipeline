@@ -606,26 +606,6 @@ public class PostgresSink extends Sink {
         }
     }
 
-    /**
-     * The change record sequence ({@code hex/hex/...}) lower-cased and left-padded per section
-     * so that the C-collation text comparison in the MERGE guard orders it like
-     * {@link ChangeRecord#compareSequence} (which parses hex case-insensitively).
-     */
-    static String padSequence(final String sequence) {
-        if(!ChangeRecord.isValidSequence(sequence)) {
-            throw new IllegalArgumentException("illegal change record sequence: " + sequence);
-        }
-        final String[] sections = sequence.toLowerCase(Locale.ROOT).split("/");
-        final StringBuilder sb = new StringBuilder();
-        for(final String section : sections) {
-            if(!sb.isEmpty()) {
-                sb.append('/');
-            }
-            sb.append("0".repeat(Math.max(0, 16 - section.length()))).append(section);
-        }
-        return sb.toString();
-    }
-
     /** Runs the table preparation statements (CREATE TABLE / TRUNCATE / DELETE) once. */
     private static class PrepareTableDoFn extends DoFn<List<String>, String> {
 
@@ -917,7 +897,7 @@ public class PostgresSink extends Sink {
             final Object[] values = new Object[plan.copyColumns.size()];
             for(int i = 0; i < plan.columns.size(); i++) {
                 if(i == plan.sequenceColumnIndex) {
-                    values[i] = padSequence(String.valueOf(envelope.get(ChangeRecord.FIELD_SEQUENCE)));
+                    values[i] = ChangeRecord.padSequence(String.valueOf(envelope.get(ChangeRecord.FIELD_SEQUENCE)));
                     continue;
                 }
                 values[i] = PostgresUtil.fromJsonValue(plan.columns.get(i), jsons[i]);

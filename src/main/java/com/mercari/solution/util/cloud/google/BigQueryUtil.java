@@ -3,6 +3,7 @@ package com.mercari.solution.util.cloud.google;
 import com.google.api.client.googleapis.batch.BatchCallback;
 import com.google.api.client.googleapis.batch.BatchRequest;
 import com.google.api.client.googleapis.json.GoogleJsonErrorContainer;
+import com.google.api.client.googleapis.json.GoogleJsonResponseException;
 import com.google.api.client.http.HttpHeaders;
 import com.google.api.client.http.HttpRequestInitializer;
 import com.google.api.client.http.HttpTransport;
@@ -64,6 +65,13 @@ public class BigQueryUtil {
             "    `%s`.%s.INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS c " +
             "  GROUP BY " +
             "    table_name";
+
+    /** The reasons of a job error that a resubmission can get over. */
+    public static final Set<String> RETRYABLE_REASONS = Set.of(
+            "rateLimitExceeded", "quotaExceeded", "backendError", "internalError",
+            "jobBackendError", "jobInternalError", "jobRateLimitExceeded");
+
+    private static final int MAX_JOB_SUBMITS = 10;
 
     public enum WriteFormat {
         json,
@@ -771,6 +779,64 @@ public class BigQueryUtil {
         } while (nextBackOff(sleeper, backoff));
         LOG.warn("Unable to poll job status: {}, aborting after reached max .", jobRef.getJobId());
         return null;
+    }
+
+    /**
+     * Runs a job and waits for it to succeed, however long it takes. The job has the given id: when a job of that id
+     * exists, as for a retried bundle, its outcome is taken instead of running it again. A job that failed for a
+     * transient reason is submitted again under the id with a suffix.
+     */
+    public static Job runJob(
+            final Bigquery bigquery,
+            final String projectId,
+            final String location,
+            final String jobId,
+            final JobConfiguration configuration) throws IOException, InterruptedException {
+
+        ErrorProto error = null;
+        for(int n = 0; n < MAX_JOB_SUBMITS; n++) {
+            final JobReference reference = new JobReference()
+                    .setProjectId(projectId)
+                    .setLocation(location)
+                    .setJobId(n == 0 ? jobId : jobId + "-r" + n);
+            if(n > 0) {
+                Thread.sleep(Math.min(60_000L, 1_000L << n));
+            }
+            try {
+                bigquery.jobs().insert(projectId, new Job().setJobReference(reference).setConfiguration(configuration)).execute();
+            } catch (final GoogleJsonResponseException e) {
+                if(e.getStatusCode() != 409) {
+                    throw e;
+                }
+                LOG.info("BigQuery job {} already exists, its outcome is used", reference);
+            }
+            final Job job = waitJob(bigquery, reference);
+            if(isJobResultSucceeded(job)) {
+                return job;
+            }
+            error = job.getStatus().getErrorResult();
+            if(!RETRYABLE_REASONS.contains(error.getReason())) {
+                throw new IllegalStateException("BigQuery job " + reference.getJobId() + " failed: " + error.getMessage()
+                        + " (" + error.getReason() + ")");
+            }
+            LOG.warn("BigQuery job {} failed with a transient error: {}", reference, error);
+        }
+        throw new IllegalStateException("BigQuery job " + jobId + " failed " + MAX_JOB_SUBMITS + " times, last with: " + error);
+    }
+
+    private static Job waitJob(final Bigquery bigquery, final JobReference reference) throws IOException, InterruptedException {
+        long wait = 500L;
+        while(true) {
+            final Job job = bigquery.jobs()
+                    .get(reference.getProjectId(), reference.getJobId())
+                    .setLocation(reference.getLocation())
+                    .execute();
+            if(job.getStatus() != null && "DONE".equals(job.getStatus().getState())) {
+                return job;
+            }
+            Thread.sleep(wait);
+            wait = Math.min(10_000L, wait * 2);
+        }
     }
 
     private static boolean nextBackOff(Sleeper sleeper, BackOff backoff) {

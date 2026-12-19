@@ -156,7 +156,9 @@ transform/sink consuming them via `inputs` gets an assembly-time warning (see
   repo-root `work_http.md` (uncommitted).
 - `pipeline/cdc/` — change data capture: provider records → the unified envelope (`cdc` transform) and
   `SpannerBoundedChangeStreamRead`, the batch read of a past range of a Spanner change stream (time slices read
-  in parallel, each partition announced by a split or merge checked to have been read once).
+  in parallel, each partition announced by a split or merge checked to have been read once). `BigQueryChangeMerge` +
+  `BigQueryMergeStatement` (the SQL, without access to BigQuery): the bigquery sink's `cdc: true` + `method: FILE_LOADS`,
+  one `MERGE` per table from a staging table, optionally limited to the partitions of the changed rows.
 - `coder/` — Beam coders.
 
 ### Server (`server/`)
