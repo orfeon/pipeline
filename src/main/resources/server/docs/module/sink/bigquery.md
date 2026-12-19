@@ -53,6 +53,8 @@ The destination table can be specified statically or dynamically using FreeMarke
 | outputResult      | optional | Boolean | If `true`, output successful write results. Default: `true` for batch mode with FILE_LOADS/STREAMING_INSERTS/DEFAULT, `false` otherwise.                                                         |
 | cdc               | optional | Boolean | CDC apply mode: consume unified change records (the [`cdc` transform](../transform/cdc.md) output) and upsert/delete rows on the destination table. See [CDC apply mode](#cdc-apply-mode). Default: `false`. |
 | onTruncate        | optional | Enum | (cdc mode) Reaction to a `TRUNCATE` control record: `skip` (log and drop) or `fail` (fail the pipeline). Default: `skip`. |
+| mergePartitionFilter | optional | Boolean | (cdc mode with `method: FILE_LOADS`) Limit the `MERGE` to the partitions the changed rows are in. Read [its conditions](#limiting-the-merge-to-partitions) first. Default: `false`. |
+| stagingDataset    | optional | String | (cdc mode with `method: FILE_LOADS`) Dataset of the staging table, as `project.dataset` or `dataset`. Must be in the location of the destination tables. Default: the dataset of `table`; required when that is a template. |
 
 ### Table creation parameters
 
@@ -165,7 +167,8 @@ records) pipelines.
   key values only for `DELETE`.
 - The envelope `sequence` field becomes `_CHANGE_SEQUENCE_NUMBER`, so out-of-order delivery resolves
   to the latest change per key.
-- `method` must be `STORAGE_API_AT_LEAST_ONCE` (default in this mode) or `STORAGE_WRITE_API`.
+- `method` must be `STORAGE_API_AT_LEAST_ONCE` (default in this mode) or `STORAGE_WRITE_API`. In batch it can also be
+  `FILE_LOADS`, which applies the changes in another way: see [Batch apply with MERGE](#batch-apply-with-merge).
 - The destination table must already exist (`CREATE_NEVER`) with a
   [primary key](https://cloud.google.com/bigquery/docs/information-schema-table-constraints) and
   `max_staleness` configured as needed; its schema cannot be derived from change records.
@@ -195,6 +198,80 @@ sinks:
       table: myproject.mydataset.${table}   # or a fixed table name for a single-table sink
       cdc: true
 ```
+
+### Batch apply with MERGE
+
+BigQuery applies `_CHANGE_TYPE` rows by reading the **whole** destination table, in the background or in the queries
+on it; partitioning and clustering do not reduce that. For a large table that a batch pipeline brings up to date,
+`method: FILE_LOADS` applies the changes of the run with one `MERGE` per table instead, whose cost depends on the
+partitions it touches:
+
+1. The change records are loaded into a staging table (load jobs, `mp_cdc_changes_...`), which is deleted at the end.
+2. For each destination table, the last change of each key is applied with a `MERGE`, atomically for the table.
+
+```yaml
+transforms:
+  - name: normalize
+    module: cdc
+    inputs: [changes]               # e.g. the spanner source with changeStream.bounded: true
+    parameters:
+      format: spanner               # no accumulate
+sinks:
+  - name: bq
+    module: bigquery
+    inputs: [normalize]
+    parameters:
+      table: myproject.mydataset.${table}
+      cdc: true
+      method: FILE_LOADS
+      mergePartitionFilter: true
+```
+
+What differs from the Storage Write API methods:
+
+- Batch only. The table needs no primary key and no `max_staleness`, has no pending changes when the job ends, and can
+  be copied, snapshotted and changed by other DML. The rows are matched by the key columns of the change records, which
+  must not be NULL.
+- A change replaces the row here too: the change records must carry the whole row. A column of the destination that
+  **no** change record of the run has (one filled by something else) keeps its value.
+- A column of the change records that the table does not have fails the job, as its values would be lost. Add the column
+  and run again, or set `ignoreUnknownValues: true` to leave it out.
+- Any failure fails the job, also with `failFast: false`; no record goes to the failure output. Run the same range
+  again: changes that are already applied do no harm. Do not run two jobs on the same table at a time, nor an **older**
+  range after a newer one: the order of the changes is known only within a run.
+- The output has one record per table (`table`, `changes`, `insertedRows`, `updatedRows`, `deletedRows`, `partitions`,
+  `totalBytesProcessed`, `jobId`). Steps that wait on this sink, and the commit of `system.state`, run after every
+  `MERGE` has succeeded.
+- Needs permission to create and delete tables in the staging dataset and to run jobs.
+
+#### Limiting the MERGE to partitions
+
+Partition a large table by a column of the row and cluster it by the key. What the `MERGE` then reads, measured on a
+table of 4.4 GB with 20 partitions and 10,000 changed rows:
+
+| destination table                                  | changed rows in 1 partition | in 3 partitions | in all partitions |
+|----------------------------------------------------|-----------------------------|-----------------|-------------------|
+| partitioned, not clustered by the key              | 4.4 GB                      | 4.4 GB          | 4.4 GB            |
+| partitioned and clustered by the key               | 0.57 GB                     | 1.0 GB          | 4.4 GB            |
+| the same with `mergePartitionFilter: true`         | 0.23 GB                     | 0.67 GB         | 4.4 GB            |
+
+Without the filter BigQuery reads the key columns of every partition to find the rows. With
+`mergePartitionFilter: true` the sink first finds out from the change records which partitions the rows are in, and the
+`MERGE` names them. When the changes are spread over the whole table neither helps: run the job less often.
+
+The filter relies on the change records to tell the partition a row is in **now**. If they do not, the `MERGE` does not
+find the row and inserts it a second time. So with `mergePartitionFilter: true`:
+
+- **Do not set `accumulate: true`** in the `cdc` transform. It drops the changes before the last one, and with them the
+  partition a row was in before it was deleted and inserted again, or moved. The `MERGE` takes the last change of each
+  key itself.
+- The run must start where the last one ended, as with `system.state`.
+- The change records need the old values for the filter to take effect: `value_capture_type = 'NEW_ROW_AND_OLD_VALUES'`
+  for a Spanner change stream, `REPLICA IDENTITY FULL` for PostgreSQL.
+
+When a record does not tell the partition of its row (an update or a delete without old values, a `SNAPSHOT` record, a
+NULL in the partitioning column), the sink logs a warning and looks for the rows of that table in every partition, which is always
+correct. The same goes for a table partitioned by ingestion time; a table without partitions is merged as it is.
 
 ### Schema evolution
 

@@ -112,9 +112,7 @@ public class BigQueryAction implements ActionService {
      * (invalidQuery, invalid, notFound, accessDenied, duplicate, resourcesExceeded, stopped, …)
      * is reported as non-retryable.
      */
-    static final Set<String> RETRYABLE_REASONS = Set.of(
-            "rateLimitExceeded", "quotaExceeded", "backendError", "internalError",
-            "jobBackendError", "jobInternalError", "jobRateLimitExceeded");
+    static final Set<String> RETRYABLE_REASONS = BigQueryUtil.RETRYABLE_REASONS;
 
     public static class Parameters implements Serializable {
 

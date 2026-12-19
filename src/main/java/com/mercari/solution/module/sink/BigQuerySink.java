@@ -13,6 +13,7 @@ import com.mercari.solution.util.schema.*;
 import com.mercari.solution.util.schema.converter.*;
 import com.mercari.solution.util.pipeline.Union;
 import com.mercari.solution.util.pipeline.OptionUtil;
+import com.mercari.solution.util.pipeline.cdc.BigQueryChangeMerge;
 import com.mercari.solution.util.pipeline.cdc.ChangeRecord;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.beam.sdk.coders.RowCoder;
@@ -50,6 +51,8 @@ public class BigQuerySink extends Sink {
         private BigQueryIO.Write.Method method;
         private Boolean cdc;
         private OnTruncate onTruncate;
+        private Boolean mergePartitionFilter;
+        private String stagingDataset;
         private Boolean outputResult;
 
         // for table creation
@@ -124,6 +127,9 @@ public class BigQuerySink extends Sink {
             }
             if(this.onTruncate == null) {
                 this.onTruncate = OnTruncate.skip;
+            }
+            if(this.mergePartitionFilter == null) {
+                this.mergePartitionFilter = false;
             }
             if(this.cdc) {
                 if(this.method == null || BigQueryIO.Write.Method.DEFAULT.equals(this.method)) {
@@ -228,6 +234,10 @@ public class BigQuerySink extends Sink {
 
         final Schema inputSchema = Union.createUnionSchema(inputs, getUnion());
 
+        if(parameters.cdc && BigQueryIO.Write.Method.FILE_LOADS.equals(parameters.method)) {
+            return mergeChangeRecords(inputs, inputSchema, parameters);
+        }
+
         final WriteResult writeResult = write(inputs, parameters, errorHandler);
 
         return createOutputs(inputs, writeResult, parameters, inputSchema);
@@ -329,21 +339,11 @@ public class BigQuerySink extends Sink {
             final boolean isStreaming,
             final MErrorHandler errorHandler) {
 
-        for(final String field : List.of(
-                ChangeRecord.FIELD_TABLE, ChangeRecord.FIELD_OP, ChangeRecord.FIELD_KEYS, ChangeRecord.FIELD_SEQUENCE)) {
-            if(!inputSchema.hasField(field)) {
-                throw new IllegalModuleException(
-                        "bigquery sink module[" + getName() + "] with cdc mode requires unified change records (the cdc transform output) as input. missing field: " + field);
-            }
-        }
+        validateChangeRecords(inputSchema, parameters);
         if(!BigQueryIO.Write.Method.STORAGE_WRITE_API.equals(parameters.method)
                 && !BigQueryIO.Write.Method.STORAGE_API_AT_LEAST_ONCE.equals(parameters.method)) {
             throw new IllegalModuleException(
-                    "bigquery sink module[" + getName() + "] with cdc mode supports only STORAGE_WRITE_API or STORAGE_API_AT_LEAST_ONCE method. got: " + parameters.method);
-        }
-        if(BigQueryIO.Write.CreateDisposition.CREATE_IF_NEEDED.equals(parameters.createDisposition)) {
-            throw new IllegalModuleException(
-                    "bigquery sink module[" + getName() + "] with cdc mode requires an existing destination table (CREATE_NEVER): the destination schema cannot be derived from change records");
+                    "bigquery sink module[" + getName() + "] with cdc mode supports only STORAGE_WRITE_API, STORAGE_API_AT_LEAST_ONCE or FILE_LOADS method. got: " + parameters.method);
         }
         BigQueryIO.Write<MElement> write = BigQueryIO
                 .<MElement>write()
@@ -359,6 +359,102 @@ public class BigQuerySink extends Sink {
                 .apply("DropControlRecords", ParDo.of(new DropControlRecordsDoFn(getName(), parameters.onTruncate)))
                 .setCoder(elements.getCoder());
         return rows.apply("WriteChangeRecords", write);
+    }
+
+    private void validateChangeRecords(final Schema inputSchema, final Parameters parameters) {
+        for(final String field : List.of(
+                ChangeRecord.FIELD_TABLE, ChangeRecord.FIELD_OP, ChangeRecord.FIELD_KEYS, ChangeRecord.FIELD_SEQUENCE)) {
+            if(!inputSchema.hasField(field)) {
+                throw new IllegalModuleException(
+                        "bigquery sink module[" + getName() + "] with cdc mode requires unified change records (the cdc transform output) as input. missing field: " + field);
+            }
+        }
+        if(BigQueryIO.Write.CreateDisposition.CREATE_IF_NEEDED.equals(parameters.createDisposition)) {
+            throw new IllegalModuleException(
+                    "bigquery sink module[" + getName() + "] with cdc mode requires an existing destination table (CREATE_NEVER): the destination schema cannot be derived from change records");
+        }
+    }
+
+    /**
+     * CDC apply mode with {@code method: FILE_LOADS} (batch only): the change records are loaded into a staging table
+     * and applied to each destination table with one {@code MERGE}. See {@link BigQueryChangeMerge}.
+     */
+    private MCollectionTuple mergeChangeRecords(
+            final MCollectionTuple inputs,
+            final Schema inputSchema,
+            final Parameters parameters) {
+
+        validateChangeRecords(inputSchema, parameters);
+        if(OptionUtil.isStreaming(inputs)) {
+            throw new IllegalModuleException(
+                    "bigquery sink module[" + getName() + "] with cdc mode supports method: FILE_LOADS only in batch");
+        }
+        final String stagingDataset;
+        if(parameters.stagingDataset != null) {
+            stagingDataset = parameters.stagingDataset.trim().replaceFirst(":", ".");
+            final String[] parts = stagingDataset.split("\\.", -1);
+            if(parts.length > 2 || Arrays.stream(parts).anyMatch(String::isEmpty) || TemplateUtil.isTemplateText(stagingDataset)) {
+                throw new IllegalModuleException(
+                        "bigquery sink module[" + getName() + "] parameters.stagingDataset must be project.dataset or dataset. got: " + parameters.stagingDataset);
+            }
+        } else {
+            stagingDataset = datasetOfTable(parameters.table);
+            if(stagingDataset == null) {
+                throw new IllegalModuleException(
+                        "bigquery sink module[" + getName() + "] with cdc mode and method: FILE_LOADS requires parameters.stagingDataset when the dataset of parameters.table is not fixed: " + parameters.table);
+            }
+        }
+        // a table of this run: two runs must not see the changes of each other
+        final String stagingTable = stagingDataset + ".mp_cdc_changes_" + UUID.randomUUID().toString().replace("-", "");
+
+        final PCollection<MElement> elements = inputs
+                .apply("Union", Union.flatten()
+                        .withWaits(getWaits())
+                        .withStrategy(getStrategy()));
+        final List<String> templateVariables = TemplateUtil.extractTemplateArgs(parameters.table, inputSchema);
+        final PCollection<MElement> merged = elements
+                .apply("DropControlRecords", ParDo.of(new DropControlRecordsDoFn(getName(), parameters.onTruncate)))
+                .setCoder(elements.getCoder())
+                .apply("MergeChangeRecords", new BigQueryChangeMerge(
+                        new BigQueryChangeMerge.Settings(
+                                getName(), stagingTable, parameters.mergePartitionFilter, parameters.ignoreUnknownValues,
+                                parameters.kmsKey == null ? null : parameters.kmsKey.trim()),
+                        createDestinationFunction(inputSchema, parameters.table, templateVariables),
+                        parameters.customGcsTempLocation));
+        return MCollectionTuple.of(merged, BigQueryChangeMerge.schema());
+    }
+
+    /**
+     * The dataset of a table spec ({@code project.dataset.table}, {@code project:dataset.table} or
+     * {@code dataset.table}), as {@code project.dataset} or {@code dataset}; null when the spec does not tell it,
+     * as with a template in its place. A template expression is one part, whatever it holds.
+     */
+    static String datasetOfTable(final String table) {
+        final List<String> parts = new ArrayList<>();
+        final StringBuilder part = new StringBuilder();
+        int depth = 0;
+        for(int i = 0; i < table.length(); i++) {
+            final char c = table.charAt(i);
+            if(c == '{' && i > 0 && table.charAt(i - 1) == '$') {
+                depth++;
+            } else if(c == '}' && depth > 0) {
+                depth--;
+            } else if(depth == 0 && (c == '.' || (c == ':' && parts.isEmpty()))) {
+                parts.add(part.toString());
+                part.setLength(0);
+                continue;
+            }
+            part.append(c);
+        }
+        parts.add(part.toString());
+        if(parts.size() < 2 || parts.size() > 3) {
+            return null;
+        }
+        final List<String> dataset = parts.subList(0, parts.size() - 1);
+        if(dataset.stream().anyMatch(p -> p.isEmpty() || TemplateUtil.isTemplateText(p))) {
+            return null;
+        }
+        return String.join(".", dataset);
     }
 
     /** How the cdc apply mode reacts to a {@code TRUNCATE} control record. */
