@@ -3,10 +3,13 @@ package com.mercari.solution.module.sink;
 import com.google.api.services.bigquery.model.TableRow;
 import com.mercari.solution.MPipeline;
 import com.mercari.solution.config.Config;
+import com.mercari.solution.module.IllegalModuleException;
 import com.mercari.solution.module.MCollection;
 import com.mercari.solution.module.MElement;
 import com.mercari.solution.module.Schema;
 import org.apache.beam.sdk.io.gcp.bigquery.BigQueryIO;
+import org.apache.beam.sdk.options.PipelineOptions;
+import org.apache.beam.sdk.options.PipelineOptionsFactory;
 import org.apache.beam.sdk.testing.TestPipeline;
 import org.apache.beam.sdk.transforms.SerializableFunction;
 import org.junit.jupiter.api.Assertions;
@@ -234,6 +237,68 @@ public class BigQuerySinkTest {
         final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
         final Map<String, MCollection> outputs = MPipeline.apply(pipeline, Config.load(configJson));
         Assertions.assertFalse(outputs.containsKey("bigquerySink"));
+    }
+
+    @Test
+    public void testCdcFileLoadsMergesChanges() throws Exception {
+        // cdc mode + FILE_LOADS: the changes are staged and merged; the output tells what was merged per table
+        final TestPipeline pipeline = cdcMergePipeline();
+        final Map<String, MCollection> outputs = MPipeline.apply(pipeline, Config.load(cdcMergeConfig("""
+                "table": "myproject.mydataset.${table}", "mergePartitionFilter": true
+                """)));
+        Assertions.assertTrue(outputs.get("bigquerySink").getSchema().hasField("updatedRows"));
+    }
+
+    @Test
+    public void testCdcFileLoadsRequiresStagingDatasetForTemplateDataset() throws Exception {
+        final IllegalModuleException e = Assertions.assertThrows(IllegalModuleException.class, () -> MPipeline.apply(
+                cdcMergePipeline(), Config.load(cdcMergeConfig("\"table\": \"myproject.${table}.changes\""))));
+        Assertions.assertTrue(e.getMessage().contains("stagingDataset"), e.getMessage());
+        MPipeline.apply(cdcMergePipeline(), Config.load(cdcMergeConfig("""
+                "table": "myproject.${table}.changes", "stagingDataset": "myproject.staging"
+                """)));
+    }
+
+    private static TestPipeline cdcMergePipeline() {
+        final PipelineOptions options = PipelineOptionsFactory.create();
+        options.setTempLocation("gs://mybucket/temp");
+        return TestPipeline.fromOptions(options).enableAbandonedNodeEnforcement(false);
+    }
+
+    private static String cdcMergeConfig(final String parameters) {
+        return """
+                {
+                  "sources": [
+                    {
+                      "name": "changes",
+                      "module": "create",
+                      "parameters": {
+                        "type": "element",
+                        "elements": [
+                          { "table": "Users", "op": "INSERT", "keys": "{\\"id\\":\\"1\\"}", "after": "{\\"name\\":\\"alice\\"}", "sequence": "ff/0" }
+                        ]
+                      },
+                      "schema": {
+                        "fields": [
+                          { "name": "table", "type": "string" },
+                          { "name": "op", "type": "string" },
+                          { "name": "keys", "type": "string" },
+                          { "name": "after", "type": "string" },
+                          { "name": "sequence", "type": "string" }
+                        ]
+                      }
+                    }
+                  ],
+                  "sinks": [
+                    {
+                      "name": "bigquerySink",
+                      "module": "bigquery",
+                      "inputs": ["changes"],
+                      "parameters": { "cdc": true, "method": "FILE_LOADS", %s }
+                    }
+                  ]
+                }
+                """.formatted(parameters.strip());
     }
 
     @Test

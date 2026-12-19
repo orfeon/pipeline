@@ -1,0 +1,45 @@
+# Applies the changes a Spanner change stream recorded in a past time range to the BigQuery tables of the same name,
+# as a batch job: the changes are loaded into a staging table and applied with one MERGE per table.
+# The change stream records whole rows and, for mergePartitionFilter, the values they replace:
+#   CREATE CHANGE STREAM MyChangeStream FOR ALL OPTIONS (value_capture_type = 'NEW_ROW_AND_OLD_VALUES')
+# The tables must exist. For large ones, partition them by a column of the row and cluster them by the key:
+#   CREATE TABLE mydataset.Orders (...) PARTITION BY DATE(CreatedAt) CLUSTER BY OrderId
+# The range must be within the retention period of the change stream: pass it at launch with
+# args.from / args.until. To have each run continue from the last one, use system.state instead:
+# src/main/resources/server/docs/incremental.md
+system:
+  args:
+    from: "2026-01-01T00:00:00Z"        # inclusive
+    until: "2026-01-02T00:00:00Z"       # exclusive
+
+sources:
+  - name: changes
+    module: spanner
+    parameters:
+      projectId: myproject
+      instanceId: myinstance
+      databaseId: mydatabase
+      mode: changeDataCapture
+      priority: LOW
+      changeStream:
+        changeStreamName: MyChangeStream
+        bounded: true
+        inclusiveStartAt: "${args.from}"
+        exclusiveEndAt: "${args.until}"
+
+transforms:
+  - name: normalize
+    module: cdc
+    inputs: [changes]
+    parameters:
+      format: spanner                   # no accumulate: mergePartitionFilter needs every change of a row
+
+sinks:
+  - name: to_bigquery
+    module: bigquery
+    inputs: [normalize]
+    parameters:
+      table: "myproject.mydataset.${table}"
+      cdc: true
+      method: FILE_LOADS
+      mergePartitionFilter: true

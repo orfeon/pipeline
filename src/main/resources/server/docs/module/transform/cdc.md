@@ -82,6 +82,9 @@ records archived before that field existed produce no `SCHEMA` records on replay
 | emitSchemaChanges | optional | Boolean | Emit a `SCHEMA` control record when the row schema of a table drifts (see [Control records](#control-records)). Default: `true`. |
 | schemaChanges | optional | Object | Generate destination DDL into the `statement` of `SCHEMA` / `TRUNCATE` records, so an action can apply them (see [Destination DDL generation](#destination-ddl-generation)). |
 
+Do not set `accumulate` for a [bigquery sink with `mergePartitionFilter`](../sink/bigquery.md#limiting-the-merge-to-partitions):
+it needs the changes before the last one to know which partitions a row has been in.
+
 ### schemaChanges parameters
 
 | parameter    | optional | type   | description |

@@ -22,6 +22,7 @@ Try to find and arrange a configuration file that is similar to the data process
     * [Cloud Spanner to Cloud Spanner(Insert)](spanner-to-spanner.json)
     * [Cloud Spanner to Cloud Spanner(Delete)](spanner-to-spanner-delete.json)
     * [Cloud Spanner change stream to Cloud Spanner(batch, past time range)](spanner-changestream-range-to-spanner.yaml)
+    * [Cloud Spanner change stream to BigQuery(batch, past time range, MERGE)](spanner-changestream-range-to-bigquery.yaml)
     * [Cloud Storage(CSV) to Cloud Spanner](csv-to-spanner.json)
     * [Cloud Storage(Avro) to Cloud Spanner](avro-to-spanner.json)
     * [Cloud Storage(Avro) to Cloud Datastore](avro-to-datastore.json)
