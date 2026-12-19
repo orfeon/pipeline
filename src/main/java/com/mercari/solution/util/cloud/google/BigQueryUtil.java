@@ -815,7 +815,8 @@ public class BigQueryUtil {
                 return job;
             }
             error = job.getStatus().getErrorResult();
-            if(!RETRYABLE_REASONS.contains(error.getReason())) {
+            // an immutable set refuses to look for null
+            if(error.getReason() == null || !RETRYABLE_REASONS.contains(error.getReason())) {
                 throw new IllegalStateException("BigQuery job " + reference.getJobId() + " failed: " + error.getMessage()
                         + " (" + error.getReason() + ")");
             }

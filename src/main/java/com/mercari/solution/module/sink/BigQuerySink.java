@@ -389,12 +389,20 @@ public class BigQuerySink extends Sink {
             throw new IllegalModuleException(
                     "bigquery sink module[" + getName() + "] with cdc mode supports method: FILE_LOADS only in batch");
         }
-        final String stagingDataset = parameters.stagingDataset != null
-                ? parameters.stagingDataset.replaceFirst(":", ".")
-                : parameters.projectId == null ? parameters.datasetId : parameters.projectId + "." + parameters.datasetId;
-        if(stagingDataset == null || TemplateUtil.isTemplateText(stagingDataset)) {
-            throw new IllegalModuleException(
-                    "bigquery sink module[" + getName() + "] with cdc mode and method: FILE_LOADS requires parameters.stagingDataset when the dataset of parameters.table is not fixed: " + parameters.table);
+        final String stagingDataset;
+        if(parameters.stagingDataset != null) {
+            stagingDataset = parameters.stagingDataset.trim().replaceFirst(":", ".");
+            final String[] parts = stagingDataset.split("\\.", -1);
+            if(parts.length > 2 || Arrays.stream(parts).anyMatch(String::isEmpty) || TemplateUtil.isTemplateText(stagingDataset)) {
+                throw new IllegalModuleException(
+                        "bigquery sink module[" + getName() + "] parameters.stagingDataset must be project.dataset or dataset. got: " + parameters.stagingDataset);
+            }
+        } else {
+            stagingDataset = datasetOfTable(parameters.table);
+            if(stagingDataset == null) {
+                throw new IllegalModuleException(
+                        "bigquery sink module[" + getName() + "] with cdc mode and method: FILE_LOADS requires parameters.stagingDataset when the dataset of parameters.table is not fixed: " + parameters.table);
+            }
         }
         // a table of this run: two runs must not see the changes of each other
         final String stagingTable = stagingDataset + ".mp_cdc_changes_" + UUID.randomUUID().toString().replace("-", "");
@@ -414,6 +422,39 @@ public class BigQuerySink extends Sink {
                         createDestinationFunction(inputSchema, parameters.table, templateVariables),
                         parameters.customGcsTempLocation));
         return MCollectionTuple.of(merged, BigQueryChangeMerge.schema());
+    }
+
+    /**
+     * The dataset of a table spec ({@code project.dataset.table}, {@code project:dataset.table} or
+     * {@code dataset.table}), as {@code project.dataset} or {@code dataset}; null when the spec does not tell it,
+     * as with a template in its place. A template expression is one part, whatever it holds.
+     */
+    static String datasetOfTable(final String table) {
+        final List<String> parts = new ArrayList<>();
+        final StringBuilder part = new StringBuilder();
+        int depth = 0;
+        for(int i = 0; i < table.length(); i++) {
+            final char c = table.charAt(i);
+            if(c == '{' && i > 0 && table.charAt(i - 1) == '$') {
+                depth++;
+            } else if(c == '}' && depth > 0) {
+                depth--;
+            } else if(depth == 0 && (c == '.' || (c == ':' && parts.isEmpty()))) {
+                parts.add(part.toString());
+                part.setLength(0);
+                continue;
+            }
+            part.append(c);
+        }
+        parts.add(part.toString());
+        if(parts.size() < 2 || parts.size() > 3) {
+            return null;
+        }
+        final List<String> dataset = parts.subList(0, parts.size() - 1);
+        if(dataset.stream().anyMatch(p -> p.isEmpty() || TemplateUtil.isTemplateText(p))) {
+            return null;
+        }
+        return String.join(".", dataset);
     }
 
     /** How the cdc apply mode reacts to a {@code TRUNCATE} control record. */

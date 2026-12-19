@@ -38,6 +38,7 @@ public class BigQueryMergeStatement {
 
     private static final String DELETE = ChangeRecord.Op.DELETE.name();
     private static final String UPDATE = ChangeRecord.Op.UPDATE.name();
+    private static final String SNAPSHOT = ChangeRecord.Op.SNAPSHOT.name();
 
     /** What the staged changes of a destination contain. {@code keySets} has the key columns of each shape of key. */
     public record Contents(
@@ -196,7 +197,8 @@ public class BigQueryMergeStatement {
      * partitioned by a column the changes carry.
      *
      * <p>A row can be in the partition of any value its partitioning column has in a change, before or after it. A
-     * change that does not tell (a delete or an update without old values, a NULL) counts as unknown.</p>
+     * change that does not tell (a delete or an update without old values, a snapshot read, a NULL) counts as
+     * unknown.</p>
      */
     public String partitionsQuery() {
         if(partitionColumn == null) {
@@ -215,6 +217,8 @@ public class BigQueryMergeStatement {
             unknown = "IF(op = '" + DELETE + "', v1 IS NULL, v0 IS NULL)"
                     // an update without any old value does not tell whether the row has moved
                     + " OR (op = '" + UPDATE + "' AND IFNULL(before, '{}') = '{}')"
+                    // a snapshot read does not tell whether the destination has the row, nor where
+                    + " OR op = '" + SNAPSHOT + "'"
                     // a row whose old value is NULL is in the partition of NULL
                     + (partitionInBefore
                     ? " OR IFNULL(JSON_TYPE(JSON_QUERY(PARSE_JSON(before, wide_number_mode=>'round'), " + path + ")) = 'null', FALSE)"

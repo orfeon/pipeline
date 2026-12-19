@@ -269,8 +269,8 @@ find the row and inserts it a second time. So with `mergePartitionFilter: true`:
 - The change records need the old values for the filter to take effect: `value_capture_type = 'NEW_ROW_AND_OLD_VALUES'`
   for a Spanner change stream, `REPLICA IDENTITY FULL` for PostgreSQL.
 
-When a record does not tell the partition of its row (an update or a delete without old values, a NULL in the
-partitioning column), the sink logs a warning and looks for the rows of that table in every partition, which is always
+When a record does not tell the partition of its row (an update or a delete without old values, a `SNAPSHOT` record, a
+NULL in the partitioning column), the sink logs a warning and looks for the rows of that table in every partition, which is always
 correct. The same goes for a table partitioned by ingestion time; a table without partitions is merged as it is.
 
 ### Schema evolution

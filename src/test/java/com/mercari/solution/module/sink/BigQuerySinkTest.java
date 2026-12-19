@@ -259,6 +259,25 @@ public class BigQuerySinkTest {
                 """)));
     }
 
+    @Test
+    public void testCdcFileLoadsStagingDatasetOfTable() throws Exception {
+        Assertions.assertEquals("myproject.mydataset", BigQuerySink.datasetOfTable("myproject.mydataset.${table}"));
+        Assertions.assertEquals("myproject.mydataset", BigQuerySink.datasetOfTable("myproject:mydataset.Users"));
+        // without a project the staging table is in the project of the jobs, as the table is
+        Assertions.assertEquals("mydataset", BigQuerySink.datasetOfTable("mydataset.${table}"));
+        // a dot in a template expression does not separate
+        Assertions.assertEquals("myproject.mydataset", BigQuerySink.datasetOfTable("myproject.mydataset.${source.database}_${table}"));
+        Assertions.assertNull(BigQuerySink.datasetOfTable("myproject.${source.database}.${table}"));
+        Assertions.assertNull(BigQuerySink.datasetOfTable("${table}"));
+
+        MPipeline.apply(cdcMergePipeline(), Config.load(cdcMergeConfig("\"table\": \"mydataset.${table}\"")));
+        final IllegalModuleException e = Assertions.assertThrows(IllegalModuleException.class, () -> MPipeline.apply(
+                cdcMergePipeline(), Config.load(cdcMergeConfig("""
+                        "table": "myproject.mydataset.${table}", "stagingDataset": "myproject.staging.changes"
+                        """))));
+        Assertions.assertTrue(e.getMessage().contains("stagingDataset"), e.getMessage());
+    }
+
     private static TestPipeline cdcMergePipeline() {
         final PipelineOptions options = PipelineOptionsFactory.create();
         options.setTempLocation("gs://mybucket/temp");

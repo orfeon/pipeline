@@ -78,6 +78,8 @@ public class BigQueryMergeStatementTest {
         Assertions.assertTrue(query.contains("DATE_TRUNC(v, DAY)"), query);
         // a change stream without old values must not go unnoticed
         Assertions.assertTrue(query.contains("OR (op = 'UPDATE' AND IFNULL(before, '{}') = '{}')"), query);
+        // nor a snapshot read: the destination may have the row in another partition
+        Assertions.assertTrue(query.contains("OR op = 'SNAPSHOT'"), query);
 
         final var partitions = new BigQueryMergeStatement.Partitions(List.of("2026-01-05", "2026-03-01"), 0);
         Assertions.assertTrue(statement.isFiltered(partitions));
