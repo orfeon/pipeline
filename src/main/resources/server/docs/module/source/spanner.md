@@ -106,6 +106,7 @@ Read change data capture (CDC) events from a Spanner change stream. By default t
 | parameter                    | optional | type   | description                                                                                                                                |
 |------------------------------|----------|--------|--------------------------------------------------------------------------------------------------------------------------------------------|
 | changeStream.changeStreamName | required | String | Name of the Spanner change stream to read from.                                                                                           |
+| changeStream.metadataProjectId | optional | String | Project of the metadata table, when it is not that of the source. Requires `metadataInstance` and `metadataDatabase`. The pipeline reads and writes that database and creates the table in it. Default: same as `projectId`. |
 | changeStream.metadataInstance | optional | String | Spanner instance for the change stream connector metadata table. Default: same as `instanceId`.                                            |
 | changeStream.metadataDatabase | optional | String | Spanner database for the change stream connector metadata table. Default: same as `databaseId`.                                            |
 | changeStream.metadataTable   | optional | String | Metadata table name for the change stream connector. If not provided, automatically created.                                               |
