@@ -18,13 +18,14 @@ public class DataprocUtil {
     public static JsonObject launchServerlessBatchJob(
             final String jarFileUri,
             final String version,
+            final String subnetwork,
             final Map<String, String> args,
             final String project,
             final String region,
             final String batchId) {
 
         final String endpoint = String.format(ENDPOINT_BASE, project, region) + "batches" + (batchId != null ? "?batchId=" + batchId : "");
-        final String body = createBatchBody(jarFileUri, version, args);
+        final String body = createBatchBody(jarFileUri, version, subnetwork, args);
 
         try(final HttpClient client = HttpClient.newHttpClient()) {
             final String accessToken = IAMUtil.getAccessToken().getTokenValue();
@@ -49,8 +50,15 @@ public class DataprocUtil {
      * leaves them out. Runtime 4.0 changed all four: to the premium tier (a higher rate, for an engine that speeds up
      * Spark SQL but not the RDDs of SparkRunner), a Lakehouse catalog (the batch is refused if the BigLake API is not
      * enabled in the project), a network managed by Google without Cloud NAT, VPC peering or Cloud VPN, and one hour.
+     *
+     * @param subnetwork name or URI of another subnetwork than {@code default}, or null
      */
-    static String createBatchBody(final String jarFileUri, final String version, final Map<String, String> args) {
+    static String createBatchBody(
+            final String jarFileUri,
+            final String version,
+            final String subnetwork,
+            final Map<String, String> args) {
+
         final List<String> argsList = args.entrySet().stream()
                 .map(e -> String.format("\"%s=%s\"",e.getKey() , e.getValue()))
                 .toList();
@@ -73,12 +81,12 @@ public class DataprocUtil {
               },
               "environmentConfig": {
                 "executionConfig": {
-                  "subnetworkUri": "default",
+                  "subnetworkUri": %s,
                   "ttl": "14400s"
                 }
               }
             }
-            """, jarFileUri, argsList, version);
+            """, jarFileUri, argsList, version, new Gson().toJson(subnetwork == null ? "default" : subnetwork));
     }
 
 }

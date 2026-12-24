@@ -18,7 +18,7 @@ options still take precedence).
 | `direct` | `cloudRunJob` (default) | `jobs.run` on a **pre-created** Cloud Run Job built from the direct image, overriding its container args with `--config=…` / `--args.*` | the job exists ([Cloud Run Jobs](cloud-run-jobs.md#launch-from-the-pipeline-builder)) |
 | `direct` | `cloudRunWorkerPool` | creates a Cloud Run Worker Pool running the config until you delete it | direct image URI ([Worker Pools](cloud-run-worker-pools.md#launch-from-the-pipeline-builder)) |
 | `prism` | `cloudRunJob` (default) / `cloudRunWorkerPool` | the same two targets with a job / image built from the **prism** profile (Beam's portable local runner) — prefer it over `direct` for pipelines with keyed stages over coarse or global keys, such as `feature` transforms; in-memory, so subset-sized inputs | a prism job exists / prism image URI ([Cloud Run Jobs](cloud-run-jobs.md#running-with-the-prism-image), [Deploy Prism](README.md#deploy-prism-runner-for-local--cloud-run-execution)) |
-| `spark` | `dataprocServerless` (default) | Dataproc Serverless batch with the bundled jar, on the standard tier and in the region's `default` subnetwork; it is stopped after 4 hours | jar on GCS ([deploy](README.md#build-bundled-jar-for-apache-flink--apache-spark)); the APIs `dataproc.googleapis.com` and `dataprocrm.googleapis.com` enabled; a `default` subnetwork in the region, which must not be dual-stack (runtime 4.0 does not support that) |
+| `spark` | `dataprocServerless` (default) | Dataproc Serverless batch with the bundled jar, on the standard tier; it is stopped after 4 hours | jar on GCS ([deploy](README.md#build-bundled-jar-for-apache-flink--apache-spark)); the APIs `dataproc.googleapis.com` and `dataprocrm.googleapis.com` enabled; the region's `default` subnetwork, or the one that `MERCARI_PIPELINE_LAUNCH_SPARK_SUBNETWORK` names. It must not be dual-stack (runtime 4.0 does not support that) |
 
 ### How each value is resolved
 
@@ -70,6 +70,7 @@ pipeline.
 | `MERCARI_PIPELINE_LAUNCH_DIRECT_CPU` / `_MEMORY` / `_INSTANCES` | Worker pool sizing defaults (`4` / `6Gi` / `1`) |
 | `MERCARI_PIPELINE_LAUNCH_PRISM_JOB` / `_TASK_TIMEOUT` / `_IMAGE` / `_CPU` / `_MEMORY` / `_INSTANCES` | The same keys for `prism` launches: the Cloud Run Job built from the prism image, and the prism image / sizing for worker pools. A `prism` launch never falls back to the `_DIRECT_` job / image (nor to a common one): without `_PRISM_JOB` (or `jobName`) it fails naming the variable to set |
 | `MERCARI_PIPELINE_LAUNCH_SPARK_JARS` / `_VERSION` | Bundled jar (`gs://…`) and [Dataproc Serverless runtime version](https://docs.cloud.google.com/dataproc-serverless/docs/concepts/versions/dataproc-serverless-versions) (`4.0`, which has Spark 4.2 and Java 25) |
+| `MERCARI_PIPELINE_LAUNCH_SPARK_SUBNETWORK` | Subnetwork of Spark batches, by name or URI (`default`). The common `MERCARI_PIPELINE_LAUNCH_SUBNETWORK` is not read for them |
 
 Every launched Dataflow job / worker pool carries the labels `mercari-pipeline-version` and
 `mercari-pipeline-user` (the IAP user, from `X-Goog-Authenticated-User-Email`), which the

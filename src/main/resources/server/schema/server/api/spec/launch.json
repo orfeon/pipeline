@@ -354,6 +354,12 @@
               "title": "Runtime version",
               "description": "Dataproc Serverless runtime version (default: 4.0, which has Spark 4.2 and Java 25)",
               "x-launch-default": "VERSION"
+            },
+            "subnetwork": {
+              "type": "string",
+              "title": "Subnetwork",
+              "description": "Name or URI of a subnetwork in the region (default: the one named \"default\"). Runtime 4.0 does not support dual-stack subnetworks",
+              "x-launch-default": "SUBNETWORK"
             }
           }
         }

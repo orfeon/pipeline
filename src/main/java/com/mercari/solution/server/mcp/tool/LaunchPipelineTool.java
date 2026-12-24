@@ -52,7 +52,7 @@ import jakarta.servlet.ServletContext;
             },
             "parameters": {
               "type": "object",
-              "description": "Launch parameters: project, region, jobName; dataflow: templateLocation, serviceAccount, workerMachineType, numWorkers, maxNumWorkers, ...; cloudRunJob: jobName (Cloud Run Job), taskTimeout, taskCount, env, wait (seconds to wait for completion); cloudRunWorkerPool: image, serviceAccount, cpu, memory, instances."
+              "description": "Launch parameters: project, region, jobName; dataflow: templateLocation, serviceAccount, workerMachineType, numWorkers, maxNumWorkers, ...; cloudRunJob: jobName (Cloud Run Job), taskTimeout, taskCount, env, wait (seconds to wait for completion); cloudRunWorkerPool: image, serviceAccount, cpu, memory, instances; dataprocServerless: jars, version, subnetwork."
             },
             "args": {
               "type": ["object", "string"],

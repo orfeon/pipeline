@@ -12,7 +12,7 @@ public class DataprocUtilTest {
     @Test
     public void testBatchBody() {
         // DataprocServerlessLauncher passes the config JSON-escaped
-        final String body = DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0",
+        final String body = DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", null,
                 Map.of("--config", "{\\\"sources\\\":[]}"));
         final JsonObject batch = new Gson().fromJson(body, JsonObject.class);
 
@@ -26,7 +26,7 @@ public class DataprocUtilTest {
     @Test
     public void testBatchBodyNamesWhatRuntime4ChangedTheDefaultOf() {
         final JsonObject batch = new Gson()
-                .fromJson(DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", Map.of()), JsonObject.class);
+                .fromJson(DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", null, Map.of()), JsonObject.class);
 
         final JsonObject properties = batch.getAsJsonObject("runtimeConfig").getAsJsonObject("properties");
         // else the premium tier
@@ -38,6 +38,15 @@ public class DataprocUtilTest {
         Assertions.assertEquals("default", executionConfig.get("subnetworkUri").getAsString());
         // else one hour
         Assertions.assertEquals("14400s", executionConfig.get("ttl").getAsString());
+    }
+
+    @Test
+    public void testBatchBodySubnetwork() {
+        final String subnetwork = "projects/host/regions/asia-northeast1/subnetworks/spark";
+        final JsonObject batch = new Gson()
+                .fromJson(DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", subnetwork, Map.of()), JsonObject.class);
+        Assertions.assertEquals(subnetwork, batch.getAsJsonObject("environmentConfig")
+                .getAsJsonObject("executionConfig").get("subnetworkUri").getAsString());
     }
 
 }

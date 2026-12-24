@@ -22,7 +22,8 @@ import java.util.function.Supplier;
  *       (legacy {@code MERCARI_PIPELINE_DATAFLOW_*} / {@code MERCARI_PIPELINE_TEMP_LOCATION} names are still read,
  *       with a deprecation warning). The keys that identify <i>what</i> runs — the Cloud Run Job and the image
  *       ({@link #RUNNER_ONLY_KEYS}) — exist only under a runner name: a job built from the direct image must never
- *       serve a {@code prism} launch by falling back to a common variable,</li>
+ *       serve a {@code prism} launch by falling back to a common variable. The same goes for the subnetwork of
+ *       Spark batches,</li>
  *   <li>the runtime environment the server runs in: {@code GOOGLE_CLOUD_PROJECT} and the GCE metadata server
  *       (project, region, default service account).</li>
  * </ol>
@@ -47,10 +48,12 @@ public class LaunchDefaults {
     /** The image a {@code cloudRunWorkerPool} launch deploys. */
     public static final String KEY_IMAGE = "IMAGE";
     /**
-     * Keys read only as {@code MERCARI_PIPELINE_LAUNCH_<RUNNER>_<KEY>}: the job / image decide which runner
-     * actually executes the pipeline, so a common {@code MERCARI_PIPELINE_LAUNCH_JOB} / {@code _IMAGE} is ignored.
+     * Keys read only as {@code MERCARI_PIPELINE_LAUNCH_<RUNNER>_<KEY>}, by every runner ("<key>") or by one
+     * ("<runner>/<key>"). The job / image decide which runner actually executes the pipeline, so a common
+     * {@code MERCARI_PIPELINE_LAUNCH_JOB} / {@code _IMAGE} is ignored. A common subnetwork is one for Dataflow
+     * workers and worker pools: it must not move Spark batches out of the {@code default} subnetwork.
      */
-    public static final Set<String> RUNNER_ONLY_KEYS = Set.of(KEY_JOB, KEY_IMAGE);
+    public static final Set<String> RUNNER_ONLY_KEYS = Set.of(KEY_JOB, KEY_IMAGE, "spark/" + KEY_SUBNETWORK);
 
     /**
      * Legacy env var names, keyed by "<runner>/<key>" or "<key>" (common). Read as a fallback with a warning.
@@ -131,7 +134,7 @@ public class LaunchDefaults {
         if(value == null) {
             value = legacy(runner + "/" + key);
         }
-        if(value != null || RUNNER_ONLY_KEYS.contains(key)) {
+        if(value != null || isRunnerOnly(runner, key)) {
             return value;
         }
         value = env(envName(key));
@@ -144,9 +147,9 @@ public class LaunchDefaults {
         return value;
     }
 
-    /** {@code true} when {@code key} is read under its runner name only (see {@link #RUNNER_ONLY_KEYS}). */
-    public static boolean isRunnerOnly(final String key) {
-        return RUNNER_ONLY_KEYS.contains(key);
+    /** {@code true} when {@code runner} reads {@code key} under its own name only (see {@link #RUNNER_ONLY_KEYS}). */
+    public static boolean isRunnerOnly(final String runner, final String key) {
+        return RUNNER_ONLY_KEYS.contains(key) || RUNNER_ONLY_KEYS.contains(runner + "/" + key);
     }
 
     /**
@@ -167,7 +170,7 @@ public class LaunchDefaults {
         return resolve(runner, key, explicit).orElseThrow(() -> new IllegalArgumentException(
                 "Could not resolve " + key.toLowerCase(Locale.ROOT).replace('_', ' ') + " for the " + runner
                         + " launch: specify it in the launch parameters or set the environment variable "
-                        + envName(runner, key) + (isRunnerOnly(key) ? "" : " (or " + envName(key) + ")")));
+                        + envName(runner, key) + (isRunnerOnly(runner, key) ? "" : " (or " + envName(key) + ")")));
     }
 
     /**

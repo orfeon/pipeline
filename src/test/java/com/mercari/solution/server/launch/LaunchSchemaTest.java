@@ -66,6 +66,7 @@ public class LaunchSchemaTest {
                 "MERCARI_PIPELINE_LAUNCH_DIRECT_INSTANCES", "3",
                 "MERCARI_PIPELINE_LAUNCH_PRISM_JOB", "mp-job-prism",
                 "MERCARI_PIPELINE_LAUNCH_SPARK_VERSION", "3.0",
+                "MERCARI_PIPELINE_LAUNCH_SPARK_SUBNETWORK", "spark-subnetwork",
                 "MERCARI_PIPELINE_DATAFLOW_TEMPLATE_LOCATION", "gs://legacy/template.json"));
         final JsonObject original = schema();
         final JsonObject filled = LaunchSchema.withDefaults(original, defaults);
@@ -101,9 +102,11 @@ public class LaunchSchemaTest {
         Assertions.assertFalse(environment(prism, "cloudRunWorkerPool").getAsJsonObject("properties").getAsJsonObject("instances").has(HINT));
 
         // a fixed default would be submitted as if it had been typed, and the environment would never apply
-        final JsonObject version = environment(runner(filled, "spark"), "dataprocServerless").getAsJsonObject("properties").getAsJsonObject("version");
-        Assertions.assertEquals("3.0", version.get(HINT).getAsString());
-        Assertions.assertFalse(version.has("default"));
+        final JsonObject dataproc = environment(runner(filled, "spark"), "dataprocServerless").getAsJsonObject("properties");
+        Assertions.assertEquals("3.0", dataproc.getAsJsonObject("version").get(HINT).getAsString());
+        Assertions.assertFalse(dataproc.getAsJsonObject("version").has("default"));
+        Assertions.assertEquals("spark-subnetwork", dataproc.getAsJsonObject("subnetwork").get(HINT).getAsString());
+        Assertions.assertFalse(dataproc.getAsJsonObject("subnetwork").has("default"));
 
         // the classpath schema itself is untouched
         Assertions.assertFalse(runner(original, "direct").getAsJsonObject("properties").getAsJsonObject("region").has(HINT));
