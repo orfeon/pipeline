@@ -16,7 +16,9 @@ its entrypoint runs pipelines with `--runner=PrismRunner`.
 | prismLogLevel        | String  | Log level of the prism process: `debug`, `info`, `warn`, `error`. |
 
 The [portable](portable.md) block is applied with the prism runner too (prism's options extend the portable
-ones), e.g. `sdkWorkerParallelism` or `environmentCacheMillis`. Do not set `portable.jobEndpoint` with prism — the
+ones), e.g. `sdkWorkerParallelism` or `environmentCacheMillis`. `jobServerTimeout` (60 seconds by default) is also
+how long the runner waits for the prism process to be ready, in each of up to three attempts to start it.
+Do not set `portable.jobEndpoint` with prism — the
 runner rejects it at startup (`use --runner=PortableRunner instead`) — and leave `portable.defaultEnvironmentType`
 unset unless you mean it: prism defaults to `LOOPBACK`, while `DOCKER` needs a Docker daemon next to the prism
 process. The worker log levels of the Java SDK harness are set with [`sdkHarness`](sdkharness.md).
@@ -37,7 +39,7 @@ config nor the command line set one, so:
   own download.
 * A container starts with **no outbound network access** and **no writable `$HOME`** — a plain local
   binary is used in place. A URL given as `prismLocation` is fetched into `~/.apache_beam/cache/prism/bin`
-  at startup and needs a writable, exec-capable `$HOME`. A **local zip is not unpacked** by Beam (2.76 / 2.77)
+  at startup and needs a writable, exec-capable `$HOME`. A **local zip is not unpacked** by Beam (up to 2.79)
   (it is copied as is and fails to execute): unzip it yourself and point at the binary.
 * The runner still needs a **writable `java.io.tmpdir`**: the portable runner zips the classpath into a
   temp file at every submission (a hardened pod with `readOnlyRootFilesystem` needs an `emptyDir` on

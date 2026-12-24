@@ -52,7 +52,7 @@ CMEK (`dataflowKmsKey`) is set in [GCP Options](gcp.md).
 | parameter | type | description |
 |---|---|---|
 | enableStreamingEngine | Boolean | Specify whether Dataflow Streaming Engine is enabled or disabled. The default is true. Only applied to streaming jobs. |
-| update | Boolean | Replace the running streaming job that has the same `jobName` with this pipeline ([updating a pipeline](https://cloud.google.com/dataflow/docs/guides/updating-a-pipeline)). When the Beam version changes as well, set the top-level `updateCompatibilityVersion` to the Beam version of the running job. |
+| update | Boolean | Replace the running streaming job that has the same `jobName` with this pipeline ([updating a pipeline](https://cloud.google.com/dataflow/docs/guides/updating-a-pipeline)). When the Beam version changes as well, set the top-level `updateCompatibilityVersion` to the Beam version of the running job, and see [its note](README.md) when the update goes from Beam 2.78 or earlier to 2.79 or later. |
 | transformNameMapping | Map<String,String\> | With `update`: maps transform names of the running job to their new names (renamed steps), e.g. `{"oldStep": "newStep"}`. |
 | createFromSnapshot | String | ID of a [Dataflow snapshot](https://cloud.google.com/dataflow/docs/guides/using-snapshots) to start the streaming job from. |
 | streamingSideInputCacheMb | Integer | Size in MB of the streaming side-input cache on each worker. |
@@ -63,7 +63,7 @@ CMEK (`dataflowKmsKey`) is set in [GCP Options](gcp.md).
 | parameter | type | description |
 |---|---|---|
 | dataflowServiceOptions | Array<String\> | Specify additional job [modes and configurations](https://cloud.google.com/dataflow/docs/reference/service-options), e.g. `enable_prime`, `min_num_workers=2`, `enable_google_cloud_profiler`. Merged with values given on the command line. |
-| experiments | Array<String\> | Enables experimental or pre-GA Dataflow features, e.g. `use_runner_v2`. Merged with values given on the command line. |
+| experiments | Array<String\> | Enables experimental or pre-GA Dataflow features, e.g. `use_runner_v2`. With Runner v2, `java_gc=UseG1GC` or `java_gc=UseZGC` runs the worker JVM with that garbage collector instead of `UseParallelGC`; try it when workers are short of memory. Merged with values given on the command line. |
 
 ## Debugging
 

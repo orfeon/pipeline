@@ -4,17 +4,24 @@ import com.google.cloud.NoCredentials;
 import com.google.cloud.spanner.InstanceConfigId;
 import com.google.cloud.spanner.InstanceId;
 import com.google.cloud.spanner.InstanceInfo;
+import com.google.cloud.spanner.Mutation;
 import com.google.cloud.spanner.Spanner;
 import com.google.cloud.spanner.SpannerOptions;
 import com.mercari.solution.MPipeline;
 import com.mercari.solution.config.Config;
 import com.mercari.solution.module.MCollection;
 import com.mercari.solution.module.MElement;
+import com.mercari.solution.module.Schema;
 import com.mercari.solution.util.DateTimeUtil;
+import com.mercari.solution.util.schema.converter.ElementToAvroConverter;
+import com.mercari.solution.util.schema.converter.ElementToSpannerMutationConverter;
 import org.apache.beam.runners.direct.DirectOptions;
+import org.apache.beam.sdk.coders.SerializableCoder;
+import org.apache.beam.sdk.io.gcp.spanner.SpannerIO;
 import org.apache.beam.sdk.options.PipelineOptionsFactory;
 import org.apache.beam.sdk.testing.PAssert;
 import org.apache.beam.sdk.testing.TestPipeline;
+import org.apache.beam.sdk.transforms.Create;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -24,9 +31,12 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * Integration test (run via maven-failsafe: {@code mvn verify -Dit -Dit.test=SpannerIT}) for the
@@ -112,6 +122,12 @@ public class SpannerIT {
                                     "f32 FLOAT32, " +
                                     "uid UUID " +
                                     ") PRIMARY KEY (id)",
+                            // dedicated table for the UUID keys / columns written through SpannerIO
+                            "CREATE TABLE UuidKeys ( " +
+                                    "uid UUID NOT NULL, " +
+                                    "ref UUID, " +
+                                    "refs ARRAY<UUID> " +
+                                    ") PRIMARY KEY (uid)",
                             // interleaved parent/child tables for the cdc apply mode tests
                             "CREATE TABLE CdcOrders ( " +
                                     "orderId STRING(64) NOT NULL, " +
@@ -700,6 +716,60 @@ public class SpannerIT {
         });
 
         readPipeline.run().waitUntilFinish();
+    }
+
+    /**
+     * UUID keys, columns and arrays through {@link SpannerIO#write()}, the write path of the sink on every runner but
+     * the DirectRunner: there the sink has a writer of its own, so the config-driven tests of this class do not
+     * cover it. SpannerIO takes UUID values since Beam 2.79.
+     */
+    @Test
+    public void testUuidThroughSpannerIO() throws Exception {
+        final String uuidA = "0f4657bd-0e6b-4f8e-a0b1-8fca47b4b5d4";
+        final String uuidB = "9d2c6a1e-3f5b-4c7d-8e9f-0a1b2c3d4e5f";
+        final Schema schema = Schema.builder()
+                .withField("uid", Schema.FieldType.UUID)
+                .withField("ref", Schema.FieldType.UUID.withNullable(true))
+                .withField("refs", Schema.FieldType.array(Schema.FieldType.UUID))
+                .build();
+        final Map<String, Object> rowWithoutRef = new HashMap<>();
+        rowWithoutRef.put("uid", uuidB);
+        rowWithoutRef.put("ref", null);
+        rowWithoutRef.put("refs", List.of());
+        final List<MElement> rows = Stream
+                .of(Map.<String, Object>of("uid", uuidA, "ref", uuidB, "refs", List.of(uuidA, uuidB)), rowWithoutRef)
+                .map(values -> ElementToAvroConverter.convert(schema, MElement.of(schema, values, 0L)))
+                .map(record -> MElement.of(record, 0L))
+                .toList();
+
+        writeWithSpannerIO(schema, rows, "INSERT_OR_UPDATE");
+        final String sql = "SELECT CAST(uid AS STRING) AS uid, ref, refs FROM UuidKeys";
+        final Map<String, com.google.cloud.spanner.Struct> inserted = readRows(sql, "uid");
+        Assertions.assertEquals(Set.of(uuidA, uuidB), inserted.keySet());
+        Assertions.assertEquals(uuidB, inserted.get(uuidA).getUuid("ref").toString());
+        Assertions.assertEquals(
+                List.of(uuidA, uuidB),
+                inserted.get(uuidA).getUuidList("refs").stream().map(Object::toString).toList());
+        Assertions.assertTrue(inserted.get(uuidB).isNull("ref"));
+
+        writeWithSpannerIO(schema, rows.subList(0, 1), "DELETE");
+        Assertions.assertEquals(Set.of(uuidB), readRows(sql, "uid").keySet());
+    }
+
+    private static void writeWithSpannerIO(final Schema schema, final List<MElement> rows, final String mutationOp) {
+        final List<Mutation> mutations = rows.stream()
+                .map(row -> ElementToSpannerMutationConverter.convert(
+                        schema, row, "UuidKeys", mutationOp, List.of("uid"), List.of()))
+                .toList();
+        final TestPipeline writePipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        writePipeline
+                .apply("Mutations", Create.of(mutations).withCoder(SerializableCoder.of(Mutation.class)))
+                .apply("Write", SpannerIO.write()
+                        .withProjectId(PROJECT)
+                        .withInstanceId(INSTANCE)
+                        .withDatabaseId(DATABASE)
+                        .withEmulatorHost(emulator.getEmulatorGrpcEndpoint()));
+        writePipeline.run().waitUntilFinish();
     }
 
     @Test

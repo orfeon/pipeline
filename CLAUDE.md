@@ -320,6 +320,6 @@ server test (`mvn test -Pserver -Djib.skip=true -Dtest=DocSectionsTest`), which 
 ## Key Dependencies
 
 - Java 21
-- Apache Beam 2.78.0
+- Apache Beam 2.79.0
 - Google Cloud Platform SDKs (BigQuery, Spanner, Datastore, Firestore, Bigtable, Pub/Sub, …)
 - Jetty EE11 12 (Server)
