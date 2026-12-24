@@ -199,14 +199,6 @@
                  connect timeouts (about 7s per assembled pipeline, most of the suite's run time). -->
             <AWS_EC2_METADATA_DISABLED>true</AWS_EC2_METADATA_DISABLED>
           </environmentVariables>
-          <excludes>
-            <!-- surefire's default exclude (nested classes), kept because excludes replaces it -->
-            <exclude>**/*$*</exclude>
-            <!-- Hangs intermittently in the full suite (DirectRunner waitUntilFinish never returns
-                 while every worker is idle; 2 of 5 runs). Excluded until the cause is known;
-                 run it explicitly with -Dtest=ScreenTransformTest. -->
-            <exclude>**/ScreenTransformTest.java</exclude>
-          </excludes>
           <properties>
             <!-- JUnit 5 parallel execution (equivalent of the former JUnit4 parallel=all/threadCount=4) -->
             <configurationParameters>

@@ -202,7 +202,7 @@ public final class EvaluationStages {
                     final PCollection<VectorAccumulator> evaluation = units
                             .apply(tag + "_Fit" + it, ParDo.of(new BlendPassDoFn(spec, i, dv.base, state)).withSideInputs(state))
                             .setCoder(VectorAccumulator.CODER)
-                            .apply(tag + "_Fit" + it + "_Combine", Combine.globally(new VectorAccumulator.Fn()));
+                            .apply(tag + "_Fit" + it + "_Combine", new VectorAccumulator.SumPass());
                     state = evaluation
                             .apply(tag + "_Fit" + it + "_Advance", ParDo.of(new BlendAdvanceDoFn(fit, state)).withSideInputs(state))
                             .setCoder(SerializableCoder.of(FitState.class))

@@ -1,5 +1,9 @@
 package com.mercari.solution.util.pipeline.glm;
 
+import org.apache.beam.sdk.testing.PAssert;
+import org.apache.beam.sdk.testing.TestPipeline;
+import org.apache.beam.sdk.transforms.Create;
+import org.apache.beam.sdk.values.PCollection;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -25,6 +29,27 @@ public class GlmSharedTest {
         Assertions.assertEquals(3d, Family.GAUSSIAN.link(3d), 1e-15);
         Assertions.assertTrue(Family.GROUPED_MULTINOMIAL.isGrouped());
         Assertions.assertFalse(Family.BINOMIAL.isGrouped());
+    }
+
+    /** A pass yields exactly one sum: the elements' one, untouched by the seed, or the empty vector when there are none. */
+    @Test
+    public void testSumPassAlwaysYieldsOneSum() {
+        final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        final PCollection<VectorAccumulator> sum = pipeline
+                .apply("Create", Create.of(new VectorAccumulator(new double[]{1, 2}), new VectorAccumulator(new double[]{10, 20})).withCoder(VectorAccumulator.CODER))
+                .apply("Sum", new VectorAccumulator.SumPass());
+        final PCollection<VectorAccumulator> empty = pipeline
+                .apply("CreateEmpty", Create.empty(VectorAccumulator.CODER))
+                .apply("SumEmpty", new VectorAccumulator.SumPass());
+        PAssert.thatSingleton(sum).satisfies(v -> {
+            Assertions.assertArrayEquals(new double[]{11, 22}, v.getValues(), 0d);
+            return null;
+        });
+        PAssert.thatSingleton(empty).satisfies(v -> {
+            Assertions.assertTrue(v.isEmpty());
+            return null;
+        });
+        pipeline.run();
     }
 
     @Test

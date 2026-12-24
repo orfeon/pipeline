@@ -25,7 +25,7 @@ feature transform does (engine doc §1.2):
 | `ConditioningScorer` | per-unit conditioning computations: `moments`, `initialTheta`, `design`, `fitted` and `evaluate` (`[n, ll, g, G]`, both delegating to `GlmFit`), `partial` (`[s, b, a]` per column, per period too, plus the gaussian variance sums and the fit's `[n, g, G]` per period under `FIT_PERIOD_KEY`; for the binned block `[s (B), H (B² / B), A (B × k)]` without period slices, kept twice — the window's, then the discovery half's — with `suggestions` (`binnedPartial(…, split)`); with `joint` the joint columns' sums at p̂ and their cross terms with F̃ under `JOINT_PARTIAL_KEY` (`addJointPartial`, laid out by `JointPartialLayout`); for a declared pair the product of two standardised design columns — a placebo pair the first member times a noise column — as one more `[s, b, a]` column under `pairKey`, with its period slices (no level slice); for a real pair its 2-D grid at the fitted means under `pairGridKey` (`pairGrid`: the members' raw values binned by their sketch edges, the K = k² cells as a one-hot block); the categorical candidates' blocks and their placebos under the marginal keys (`categoricalBlocks`)) | no |
 | `PartialAccumulator` | one variable-length vector for the window plus the same per period and per heterogeneity level (`addSlice` under `LEVEL_PREFIX`, as the score accumulator) — the partial pass's shape; custom coder; `Fn` | coder + CombineFn |
 | `glm.FitState` | the Newton controller (proposal, best point, direction, step size, convergence, history); `advance(eval, l2, tol)` | Serializable |
-| `glm.VectorAccumulator` | element-wise sum of fixed-length vectors (the conditioning passes), empty = identity; coder + `Fn` | coder + CombineFn |
+| `glm.VectorAccumulator` | element-wise sum of fixed-length vectors (the conditioning passes), empty = identity; coder + `Fn`; `SumPass` = the seeded global sum of a pass that reads a side input (§4, §6) | coder + CombineFn + PTransform |
 | `ScreenReport` | `stats` per slot array, `binnedStats` / `blockChi2` (the block test: active bins, one reference dropped, Cholesky on the reduced system, χ²(df)), `gammas` + `partial` (the orthogonalisation) and `blockPartial` (the block's Γ, S⊥, H⊥, r²_F = 1 − tr H⊥ / tr H), `heterogeneity` (the level slices' Σ S_l² / H_l − (Σ S_l)² / Σ H_l, marginal from the score slices and partial from the partial slices), `suggestions` (the one-candidate recipes from the binned sums — marginal, or under conditioning the partial halves through `orthogonalBlock` / `partialBlock` with the window's Γ: `contrastChi2` along a bin-constant contrast, `shapes`, `isotonic`, the discovery / confirmation halves of the doubled `extra` vector, per-kind placebo cuts, `basis` / `r2_F` per record; `Bins` = the representatives / edges callbacks the finalize step builds from the sketches), `joint` (the several-candidate suggestions from the joint sums on the marginal or the partial basis — `marginalJoint` / `partialJoint`, the latter orthogonalising S / H / M against F in closed form — `JointSums`: the centred S / H / M, the pHd eigenpairs through `SymmetricEigen`, the redundancy clusters, the forward selection, the composite, and the differences / ratios from every pair's 2 × 2 Newton direction with the sketch minima for positivity), `interactions` (a real pair's shape from its 2-D grid: the best depth-2 tree of split gains, its share of the grid's block χ², the sides' asymmetry, DSL §8.7), `groupings` (a categorical candidate's levels cut once by effect, the strong levels as one-hot, DSL §6.2), `build` (records + summary + suggestions, the placebo cut per statistic kind — df1 / binned / het / pair; the pair records from the pair keys' partial sums through the same `gammas` / `partial`), `selection` (the pass list, `passedPairs` apart from `columns`), the output schemas, `describe` | no |
 | `ScreenStages` | the graph (§2–§4) and its DoFns | yes |
 | `ScreenTransform` | thin: streaming rejected, parse → lineage → resolve → `engineConstraints`, `describe` to the log, three outputs (records, `summary`, `suggestions`) | module |
@@ -131,9 +131,11 @@ Gather ─ Finalize [side: state_max, partial map] ─ records / summary / selec
   improvement falls below tolerance or the step size below 1e-3; a non-finite evaluation at the start ends
   the fit with no best point, later ones are rejected, and no non-finite matrix reaches the solver. Converged
   iterations evaluate nothing (an empty vector out) — the pass still exists in the graph but reads nothing.
-- **Singleton views over default-carrying Combines.** Every pass yields exactly one element (an empty vector
-  when nothing was evaluated), so the state chain never has an unready or empty view. A variant with list
-  views and `withoutDefaults` Combines ran an order of magnitude slower on the DirectRunner (§6).
+- **Singleton views over seeded Combines.** Every pass yields exactly one element (an empty vector when
+  nothing was evaluated), so the state chain never has an unready or empty view: its Combine also reads a seed,
+  an empty vector that adds nothing to the sums. The partial sums have a seed too, under a key the finalize step
+  drops. The default a `Combine.globally` inserts would do the same, except on the DirectRunner (§6). A variant
+  with list views that could be empty ran an order of magnitude slower there.
 - **Projection.** The fit passes read `ScreenRow.conditioningOnly` (label, baseline, weight, F; the identity
   kept as the sort tie-break, so the per-unit sums are order-stable): `maxIter` passes over the conditioning
   columns only; `ConditioningScorer` takes the F offset (0
@@ -193,6 +195,15 @@ completed bundle. The e2e tests therefore disable `enforceImmutability` (as the 
 and use small datasets; the conditioning e2e went from 160 s to 17 s. None of this applies to Dataflow, where
 bundles are large and side inputs are materialised once — measure conditioning there or on the prism image,
 never on direct (the feature engine doc §9.5 records the same finding for keyed stages).
+
+It can also stop for good (Beam 2.78 and 2.79, `QuiescenceDriver`). A step that waits for a side input runs again
+after another step has output something or a timer has fired. A side input that turns out *empty* becomes ready by
+the watermark alone, which the runner does not take as a reason to look again once everything still waiting has had
+its turn. So when a step that waited itself outputs nothing — a pass after convergence — and the next step waits
+for its empty view — the one that inserts the default of `Combine.globally` — the pipeline sometimes never ended,
+with every worker idle. Hence the seeds of §4: no view of the chain is ever empty. (Emitting an empty vector per
+bundle instead is no way out: with one bundle per key, the passes after convergence then cost as much as the ones
+before it, and more elements than the runner gets through.)
 
 **Dataflow.** The marginal path is one shuffle (the GroupByKey) plus small Combines; conditioning re-reads
 the materialised units `maxIter + 1` times through the projection. Accumulator sizes: per (column,

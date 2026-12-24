@@ -692,6 +692,37 @@ public class ScreenTransformTest {
         Assertions.assertEquals("f_extra", json.getAsJsonArray("passed").get(0).getAsJsonObject().get("candidate").getAsString());
     }
 
+    /** No session has a sold listing: the fit accepts no point, and neither the passes nor the partial sums evaluate anything. */
+    @Test
+    public void testConditioningWithoutScorableUnit() throws Exception {
+        final String config = sessionsConfig(20, 4, 7).replace("sold: 1", "sold: 0") + """
+                transforms:
+                  - name: screen
+                    module: screen
+                    inputs: [listings]
+                    parameters:
+                      group: session_id
+                      label: sold
+                      time: {field: session_time}
+                      candidates: {include: ["f_extra"]}
+                      placebo: {noise: 5, seed: 2}
+                      conditioning: {fields: [f_known], maxIter: 3}
+                """;
+        final Map<String, MCollection> outputs = MPipeline.apply(pipeline, Config.load(config));
+        PAssert.that(outputs.get("screen").getCollection()).satisfies(rows -> {
+            Assertions.assertNull(byKey(rows).get("f_extra:raw").getPrimitiveValue("partial_z"));
+            return null;
+        });
+        PAssert.that(outputs.get("screen.summary").getCollection()).satisfies(rows -> {
+            final MElement summary = rows.iterator().next();
+            Assertions.assertEquals(Boolean.FALSE, summary.getPrimitiveValue("conditioningConverged"));
+            final String notes = String.valueOf(summary.getPrimitiveValue("notes"));
+            Assertions.assertTrue(notes.contains("the fit accepted no point"), notes);
+            return null;
+        });
+        pipeline.run();
+    }
+
     @Test
     public void testGaussianAndPoissonFamilies() throws Exception {
         // gaussian: a continuous label linear in f_extra (f_noise is the noise); poisson: a count driven by f_extra
