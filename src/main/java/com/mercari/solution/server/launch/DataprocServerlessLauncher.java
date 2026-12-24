@@ -16,7 +16,8 @@ public class DataprocServerlessLauncher implements Launcher {
     public static final String KEY_JARS = "JARS";
     public static final String KEY_VERSION = "VERSION";
 
-    private static final String DEFAULT_VERSION = "3.0";
+    /** The LTS runtime with Spark 4.2 and Java 25. The launch schema names it in the description of {@code version}. */
+    static final String DEFAULT_VERSION = "4.0";
 
     @Override
     public String runner() {
@@ -45,6 +46,7 @@ public class DataprocServerlessLauncher implements Launcher {
                 .orElseThrow(() -> new IllegalArgumentException("pipeline jar location is required: specify jars in the launch"
                         + " parameters or set " + LaunchDefaults.envName(runner, KEY_JARS)));
         final String version = defaults.resolve(runner, KEY_VERSION, request.param("version")).orElse(DEFAULT_VERSION);
+        final String subnetwork = defaults.resolve(runner, LaunchDefaults.KEY_SUBNETWORK, request.param("subnetwork")).orElse(null);
 
         final String str = new Gson().toJson(request.config().getLaunchContent());
         final Map<String, String> args = new HashMap<>();
@@ -56,7 +58,7 @@ public class DataprocServerlessLauncher implements Launcher {
 
         // batches.create returns a long-running Operation whose metadata names the batch.
         final JsonObject operation = DataprocUtil
-                .launchServerlessBatchJob(jars, version, args, project, region, null);
+                .launchServerlessBatchJob(jars, version, subnetwork, args, project, region, null);
         final JsonObject metadata = operation.has("metadata") && operation.get("metadata").isJsonObject()
                 ? operation.getAsJsonObject("metadata") : new JsonObject();
         final JsonObject batch = metadata.has("batch") ? metadata : operation;

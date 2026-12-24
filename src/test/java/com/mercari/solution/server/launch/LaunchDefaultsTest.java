@@ -106,6 +106,22 @@ public class LaunchDefaultsTest {
     }
 
     @Test
+    public void testCommonSubnetworkIsNotReadForSpark() {
+        // set for Dataflow or worker pools: Spark batches stay in the default subnetwork unless theirs is named
+        final LaunchDefaults common = LaunchDefaults.of(Map.of(
+                "MERCARI_PIPELINE_LAUNCH_SUBNETWORK", "regions/r/subnetworks/shared"));
+        Assertions.assertNull(common.fromEnv("spark", LaunchDefaults.KEY_SUBNETWORK));
+        Assertions.assertEquals("regions/r/subnetworks/shared", common.fromEnv("dataflow", LaunchDefaults.KEY_SUBNETWORK));
+        Assertions.assertEquals("regions/r/subnetworks/shared", common.fromEnv("direct", LaunchDefaults.KEY_SUBNETWORK));
+
+        final LaunchDefaults spark = LaunchDefaults.of(Map.of(
+                "MERCARI_PIPELINE_LAUNCH_SUBNETWORK", "regions/r/subnetworks/shared",
+                "MERCARI_PIPELINE_LAUNCH_SPARK_SUBNETWORK", "spark-subnetwork"));
+        Assertions.assertEquals(Optional.of("spark-subnetwork"), spark.resolve("spark", LaunchDefaults.KEY_SUBNETWORK, " "));
+        Assertions.assertEquals(Optional.of("typed"), spark.resolve("spark", LaunchDefaults.KEY_SUBNETWORK, "typed"));
+    }
+
+    @Test
     public void testRequireMessageNamesEnvVars() {
         final LaunchDefaults defaults = LaunchDefaults.of(Map.of());
         final IllegalArgumentException e = Assertions.assertThrows(IllegalArgumentException.class,
