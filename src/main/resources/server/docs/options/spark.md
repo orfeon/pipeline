@@ -12,6 +12,12 @@ selects one:
 | SparkRunner                    | Built on RDDs. The server's launch target and the [BigQuery stored procedure](../deploy/bigquery-spark-procedure.md) always use this one.                 |
 | SparkStructuredStreamingRunner | Built on Datasets and Spark Structured Streaming, for batch and (since Beam 2.79) streaming pipelines. Beam calls it experimental. It refuses to start a streaming pipeline that uses a custom trigger, accumulating panes, session windows or an unbounded side input, and has no ordered state in streaming, which the `buffer` source of the [query](../module/transform/query.md) transform needs. |
 
+> **In streaming, `SparkStructuredStreamingRunner` can write a record more than once.** It runs a step again for every
+> place its output is used ([Beam issue 41198](https://github.com/apache/beam/issues/41198), open as of Beam 2.79), and a
+> sink can be such a step: its results and its failed records are two outputs. In a test, the `http` sink sent each
+> record twice. Use `SparkRunner` for streaming pipelines that write to an external system; in the same test it sent each
+> record once, and so did `SparkStructuredStreamingRunner` in batch.
+
 ## Spark common pipeline options
 
 For both runners.
