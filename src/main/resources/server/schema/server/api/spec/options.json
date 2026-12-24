@@ -555,7 +555,7 @@
         },
         "storageLevel": {
           "type": "string",
-          "description": "Storage level for cached RDDs (default MEMORY_ONLY)"
+          "description": "Storage level for cached data (default MEMORY_ONLY, with SparkStructuredStreamingRunner MEMORY_AND_DISK)"
         },
         "enableSparkMetricSinks": {
           "type": "boolean",
@@ -579,7 +579,7 @@
         },
         "maxRecordsPerBatch": {
           "type": "integer",
-          "description": "Maximum records per batch for bounded reads"
+          "description": "Maximum records a micro-batch reads from a streaming source (default no limit)"
         },
         "minReadTimeMillis": {
           "type": "integer",

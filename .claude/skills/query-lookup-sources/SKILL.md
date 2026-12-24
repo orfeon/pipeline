@@ -688,7 +688,11 @@ that cost real thought:
 - **beamsql path**: rejected — `createSources(List, Map)` passes a null
   buffer input schema; only `QueryTransform` passes the union input schema.
 - Runner note: needs OrderedListState (+ RequiresTimeSortedInput in batch) —
-  Direct and Dataflow verified via tests; Flink/Spark unverified.
+  Direct and Dataflow verified via tests, Flink by `StatefulOnFlinkTest`
+  (`-Pflink`; up to Beam 2.78 the Flink runner kept only the last of a key's
+  records sharing a timestamp). Batch also ran on Prism and
+  `SparkStructuredStreamingRunner` (streaming there: "OrderedListState is not
+  supported"); `SparkRunner` fails with "buffer source ... is not set up".
 - Found while testing filters: `Filter.is()` compared strings via raw
   `compareTo` magnitude (`Math.abs(c) > 1 → return c > 0`, meant as the
   Float/Double NaN sentinel), so string equality silently passed for distant

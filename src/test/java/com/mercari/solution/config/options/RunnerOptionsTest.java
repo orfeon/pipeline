@@ -170,6 +170,7 @@ public class RunnerOptionsTest {
                     "storageLevel": "MEMORY_AND_DISK",
                     "batchIntervalMillis": 1000,
                     "readTimePercentage": 0.2,
+                    "maxRecordsPerBatch": 100,
                     "cacheDisabled": true,
                     "usesProvidedSparkContext": false,
                     "filesToStage": ["/opt/a.jar"]
@@ -185,6 +186,13 @@ public class RunnerOptionsTest {
         Assertions.assertEquals(true, get(pipelineOptions, clazz, "isCacheDisabled"));
         Assertions.assertEquals(false, get(pipelineOptions, clazz, "getUsesProvidedSparkContext"));
         Assertions.assertEquals(List.of("/opt/a.jar"), get(pipelineOptions, clazz, "getFilesToStage"));
+
+        // the options that SparkStructuredStreamingRunner shares reach its own view as well
+        final Class<? extends PipelineOptions> structured = runnerOptionsClass("org.apache.beam.runners.spark.structuredstreaming.SparkStructuredStreamingPipelineOptions");
+        Assertions.assertEquals("local[2]", get(pipelineOptions, structured, "getSparkMaster"));
+        Assertions.assertEquals("MEMORY_AND_DISK", get(pipelineOptions, structured, "getStorageLevel"));
+        Assertions.assertEquals(100L, get(pipelineOptions, structured, "getMaxRecordsPerBatch"));
+        Assertions.assertEquals(List.of("/opt/a.jar"), get(pipelineOptions, structured, "getFilesToStage"));
     }
 
 }
