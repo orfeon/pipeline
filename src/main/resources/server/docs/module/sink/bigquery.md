@@ -111,6 +111,7 @@ These parameters are applicable only in streaming mode.
 | parameter            | optional | type           | description                                                                                                                                                                                                   |
 |----------------------|----------|----------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | kmsKey               | optional | String         | [Cloud KMS key](https://cloud.google.com/bigquery/docs/customer-managed-encryption) for encrypting data written to BigQuery.                                                                                  |
+| reservation          | optional | String         | [Reservation](https://cloud.google.com/bigquery/docs/reservations-workload-management) the BigQuery jobs of this sink run in, as `projects/{project}/locations/{location}/reservations/{reservation}`: the load and copy jobs of `method: FILE_LOADS` (the default in batch), and the queries of the [batch cdc apply](#batch-apply-with-merge). The other methods run no job, and are refused with it. The reservation must be in the location of the destination tables and in the same organization, and the service account of the pipeline needs `bigquery.reservations.use` on it or on its administration project. Default: BigQuery chooses by the reservation assignments; load jobs without one use a free shared pool of slots, whose capacity is not guaranteed and which jobs in a reservation do not use. |
 | ignoreUnknownValues  | optional | Boolean        | If `true`, values that do not match the destination table schema (e.g. columns not present on the table) are dropped instead of failing the row. Applies to all write methods, in both batch and streaming mode. Cannot be combined with `schemaUpdateOptions`. Default: `false`. |
 | schemaUpdateOptions  | optional | Array<Enum\>   | Allows schema updates during writes. Values: `ALLOW_FIELD_ADDITION`, `ALLOW_FIELD_RELAXATION`. Only applicable with `FILE_LOADS` method. Cannot be combined with `ignoreUnknownValues` or `autoSchemaUpdate`. |
 | autoSchemaUpdate     | optional | Boolean        | If `true`, enables [automatic schema update](https://cloud.google.com/bigquery/docs/write-api#update_the_schema): a streaming pipeline picks up destination table schema changes (e.g. `ALTER TABLE ... ADD COLUMN`) without a restart. Only applicable with `STORAGE_WRITE_API` or `STORAGE_API_AT_LEAST_ONCE` method, and requires `ignoreUnknownValues: true` (unknown values are then held back and merged once the write stream reports the updated schema, instead of being dropped). |
@@ -242,7 +243,8 @@ What differs from the Storage Write API methods:
 - The output has one record per table (`table`, `changes`, `insertedRows`, `updatedRows`, `deletedRows`, `partitions`,
   `totalBytesProcessed`, `jobId`). Steps that wait on this sink, and the commit of `system.state`, run after every
   `MERGE` has succeeded.
-- Needs permission to create and delete tables in the staging dataset and to run jobs.
+- Needs permission to create and delete tables in the staging dataset and to run jobs. With `reservation` all jobs of
+  the sink, the `MERGE` included, run in that reservation.
 
 #### Limiting the MERGE to partitions
 

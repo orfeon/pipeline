@@ -71,6 +71,7 @@ public class BigQuerySink extends Sink {
         private Boolean autoSchemaUpdate;
 
         private String kmsKey;
+        private String reservation;
 
         private Boolean optimizedWrites;
         private Boolean autoSharding;
@@ -231,6 +232,7 @@ public class BigQuerySink extends Sink {
         final Parameters parameters = getParameters(Parameters.class);
         parameters.validate(inputs);
         parameters.setDefaults(inputs, getRunner());
+        validateReservation(parameters, OptionUtil.isStreaming(inputs));
 
         final Schema inputSchema = Union.createUnionSchema(inputs, getUnion());
 
@@ -241,6 +243,17 @@ public class BigQuerySink extends Sink {
         final WriteResult writeResult = write(inputs, parameters, errorHandler);
 
         return createOutputs(inputs, writeResult, parameters, inputSchema);
+    }
+
+    /** The other methods run no job, so that a reservation would not have the effect it is set for. */
+    private void validateReservation(final Parameters parameters, final boolean isStreaming) {
+        if(parameters.reservation == null || BigQueryIO.Write.Method.FILE_LOADS.equals(parameters.method)) {
+            return;
+        }
+        if(isStreaming || !BigQueryIO.Write.Method.DEFAULT.equals(parameters.method)) {
+            throw new IllegalModuleException(
+                    "bigquery sink module[" + getName() + "] parameters.reservation requires method: FILE_LOADS. got: " + parameters.method);
+        }
     }
 
     private WriteResult write(
@@ -418,7 +431,8 @@ public class BigQuerySink extends Sink {
                 .apply("MergeChangeRecords", new BigQueryChangeMerge(
                         new BigQueryChangeMerge.Settings(
                                 getName(), stagingTable, parameters.mergePartitionFilter, parameters.ignoreUnknownValues,
-                                parameters.kmsKey == null ? null : parameters.kmsKey.trim()),
+                                parameters.kmsKey == null ? null : parameters.kmsKey.trim(),
+                                parameters.reservation == null ? null : parameters.reservation.trim()),
                         createDestinationFunction(inputSchema, parameters.table, templateVariables),
                         parameters.customGcsTempLocation));
         return MCollectionTuple.of(merged, BigQueryChangeMerge.schema());
@@ -780,6 +794,10 @@ public class BigQuerySink extends Sink {
 
         if(parameters.kmsKey != null) {
             write = write.withKmsKey(parameters.kmsKey.trim());
+        }
+
+        if(parameters.reservation != null) {
+            write = write.withLoadJobReservation(parameters.reservation.trim());
         }
 
         if(parameters.optimizedWrites) {
