@@ -28,9 +28,11 @@ public class DataprocUtilTest {
         final JsonObject batch = new Gson()
                 .fromJson(DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", Map.of()), JsonObject.class);
 
+        final JsonObject properties = batch.getAsJsonObject("runtimeConfig").getAsJsonObject("properties");
         // else the premium tier
-        Assertions.assertEquals("standard", batch.getAsJsonObject("runtimeConfig")
-                .getAsJsonObject("properties").get("dataproc.tier").getAsString());
+        Assertions.assertEquals("standard", properties.get("dataproc.tier").getAsString());
+        // else a Lakehouse catalog, which needs the BigLake API
+        Assertions.assertEquals("spark_catalog", properties.get("spark.sql.defaultCatalog").getAsString());
         final JsonObject executionConfig = batch.getAsJsonObject("environmentConfig").getAsJsonObject("executionConfig");
         // else a network that Google manages
         Assertions.assertEquals("default", executionConfig.get("subnetworkUri").getAsString());

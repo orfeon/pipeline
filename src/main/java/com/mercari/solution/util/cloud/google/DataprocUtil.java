@@ -45,9 +45,10 @@ public class DataprocUtil {
     }
 
     /**
-     * Names the tier, the subnetwork and the time limit that the runtimes up to 3.0 use when a request leaves them out.
-     * Runtime 4.0 changed all three: to the premium tier (a higher rate, for an engine that speeds up Spark SQL but not
-     * the RDDs of SparkRunner), a network managed by Google without Cloud NAT, VPC peering or Cloud VPN, and one hour.
+     * Names the tier, the catalog, the subnetwork and the time limit that the runtimes up to 3.0 use when a request
+     * leaves them out. Runtime 4.0 changed all four: to the premium tier (a higher rate, for an engine that speeds up
+     * Spark SQL but not the RDDs of SparkRunner), a Lakehouse catalog (the batch is refused if the BigLake API is not
+     * enabled in the project), a network managed by Google without Cloud NAT, VPC peering or Cloud VPN, and one hour.
      */
     static String createBatchBody(final String jarFileUri, final String version, final Map<String, String> args) {
         final List<String> argsList = args.entrySet().stream()
@@ -66,7 +67,8 @@ public class DataprocUtil {
               "runtimeConfig": {
                 "version": "%s",
                 "properties": {
-                  "dataproc.tier": "standard"
+                  "dataproc.tier": "standard",
+                  "spark.sql.defaultCatalog": "spark_catalog"
                 }
               },
               "environmentConfig": {
