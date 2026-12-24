@@ -18,7 +18,7 @@ options still take precedence).
 | `direct` | `cloudRunJob` (default) | `jobs.run` on a **pre-created** Cloud Run Job built from the direct image, overriding its container args with `--config=…` / `--args.*` | the job exists ([Cloud Run Jobs](cloud-run-jobs.md#launch-from-the-pipeline-builder)) |
 | `direct` | `cloudRunWorkerPool` | creates a Cloud Run Worker Pool running the config until you delete it | direct image URI ([Worker Pools](cloud-run-worker-pools.md#launch-from-the-pipeline-builder)) |
 | `prism` | `cloudRunJob` (default) / `cloudRunWorkerPool` | the same two targets with a job / image built from the **prism** profile (Beam's portable local runner) — prefer it over `direct` for pipelines with keyed stages over coarse or global keys, such as `feature` transforms; in-memory, so subset-sized inputs | a prism job exists / prism image URI ([Cloud Run Jobs](cloud-run-jobs.md#running-with-the-prism-image), [Deploy Prism](README.md#deploy-prism-runner-for-local--cloud-run-execution)) |
-| `spark` | `dataprocServerless` (default) | Dataproc Serverless batch with the bundled jar, on the standard tier and in the region's `default` subnetwork; it is stopped after 4 hours | jar on GCS ([deploy](README.md#build-bundled-jar-for-apache-flink--apache-spark)); a `default` subnetwork in the region, which must not be dual-stack (runtime 4.0 does not support that) |
+| `spark` | `dataprocServerless` (default) | Dataproc Serverless batch with the bundled jar, on the standard tier and in the region's `default` subnetwork; it is stopped after 4 hours | jar on GCS ([deploy](README.md#build-bundled-jar-for-apache-flink--apache-spark)); the APIs `dataproc.googleapis.com` and `dataprocrm.googleapis.com` enabled; a `default` subnetwork in the region, which must not be dual-stack (runtime 4.0 does not support that) |
 
 ### How each value is resolved
 
@@ -108,7 +108,7 @@ The pipeline images themselves (not the server) read `MPIPELINE_CONFIG`,
 | Dataflow Flex Template | `roles/dataflow.developer`; `roles/iam.serviceAccountUser` on the worker service account; write access to the staging/temp buckets |
 | Cloud Run Job | `roles/run.invoker` on the job (plus `run.jobs.get` to describe it — `roles/run.viewer`). No `actAs`: the job's own service account was set when the job was created |
 | Cloud Run Worker Pool | `roles/run.developer`; `roles/iam.serviceAccountUser` on the pool's service account (a service account does **not** implicitly have `actAs` on itself, so grant it even when the pool runs as the server's account) |
-| Dataproc Serverless | `roles/dataproc.editor`; `roles/iam.serviceAccountUser` on the batch service account |
+| Dataproc Serverless | `roles/dataproc.editor`. The batch runs with the credentials of the account that launches it (the default since runtime 3.0), so that account also needs access to the jar and to everything the pipeline reads and writes. A person has to agree to this once: until then the launch is refused with a link to the consent page |
 | config staging | `roles/storage.objectAdmin` (or objectCreator) on the staging bucket |
 
 The diagnosis tools additionally need the roles listed in [diagnosis.md](diagnosis.md#3-configure-the-server).
