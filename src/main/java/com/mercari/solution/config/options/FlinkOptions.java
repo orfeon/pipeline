@@ -44,6 +44,12 @@ public class FlinkOptions implements Serializable {
     private Long autoWatermarkInterval;
     private Long shutdownSourcesAfterIdleMs;
     private Boolean disableMetrics;
+    private Long sourceStaticSplitThresholdMb;
+
+    // batch only
+    private Boolean lazyBatchGroupingInputs;
+    private Boolean lengthPrefixBatchRecords;
+    private Boolean sortedBatchCombine;
 
     public static void setOptions(
             final PipelineOptions pipelineOptions,
@@ -93,6 +99,11 @@ public class FlinkOptions implements Serializable {
                 .set("maxBundleTimeMills", flink.maxBundleTimeMills)
                 .set("autoWatermarkInterval", flink.autoWatermarkInterval)
                 .set("shutdownSourcesAfterIdleMs", flink.shutdownSourcesAfterIdleMs)
-                .set("disableMetrics", flink.disableMetrics);
+                .set("disableMetrics", flink.disableMetrics)
+                .set("sourceStaticSplitThresholdMb", flink.sourceStaticSplitThresholdMb)
+
+                .set("lazyBatchGroupingInputs", flink.lazyBatchGroupingInputs)
+                .set("lengthPrefixBatchRecords", flink.lengthPrefixBatchRecords)
+                .set("sortedBatchCombine", flink.sortedBatchCombine);
     }
 }

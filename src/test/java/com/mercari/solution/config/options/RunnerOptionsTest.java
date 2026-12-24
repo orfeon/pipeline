@@ -128,6 +128,9 @@ public class RunnerOptionsTest {
                     "numberOfExecutionRetries": 3,
                     "objectReuse": true,
                     "maxBundleSize": 500,
+                    "sourceStaticSplitThresholdMb": 0,
+                    "lazyBatchGroupingInputs": false,
+                    "lengthPrefixBatchRecords": false,
                     "filesToStage": ["/opt/a.jar"]
                   }
                 }
@@ -149,6 +152,11 @@ public class RunnerOptionsTest {
         Assertions.assertEquals(3, get(pipelineOptions, clazz, "getNumberOfExecutionRetries"));
         Assertions.assertEquals(true, get(pipelineOptions, clazz, "getObjectReuse"));
         Assertions.assertEquals(500L, get(pipelineOptions, clazz, "getMaxBundleSize"));
+        Assertions.assertEquals(0L, get(pipelineOptions, clazz, "getSourceStaticSplitThresholdMb"));
+        Assertions.assertEquals(false, get(pipelineOptions, clazz, "getLazyBatchGroupingInputs"));
+        Assertions.assertEquals(false, get(pipelineOptions, clazz, "getLengthPrefixBatchRecords"));
+        // not in the config: the default of the runner
+        Assertions.assertEquals(true, get(pipelineOptions, clazz, "getSortedBatchCombine"));
         Assertions.assertEquals(List.of("/opt/a.jar"), get(pipelineOptions, clazz, "getFilesToStage"));
     }
 
