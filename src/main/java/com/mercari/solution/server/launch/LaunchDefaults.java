@@ -25,7 +25,9 @@ import java.util.function.Supplier;
  *       serve a {@code prism} launch by falling back to a common variable. The same goes for the subnetwork of
  *       Spark batches,</li>
  *   <li>the runtime environment the server runs in: {@code GOOGLE_CLOUD_PROJECT} and the GCE metadata server
- *       (project, region, default service account).</li>
+ *       (project, region, default service account). A Spark batch gets the service account whose credentials send the
+ *       launch instead, which can be another one than that of the host, or none: Dataproc runs the batch of a person
+ *       with the credentials of that person, and only the batch of a service account has to name its account.</li>
  * </ol>
  * This is the only place in the server that reads launch-related environment variables.
  */
@@ -35,6 +37,8 @@ public class LaunchDefaults {
 
     public static final String ENV_PREFIX = "MERCARI_PIPELINE_LAUNCH_";
     public static final String ENV_GOOGLE_CLOUD_PROJECT = "GOOGLE_CLOUD_PROJECT";
+
+    private static final String RUNNER_SPARK = "spark";
 
     public static final String KEY_PROJECT = "PROJECT";
     public static final String KEY_REGION = "REGION";
@@ -53,7 +57,7 @@ public class LaunchDefaults {
      * {@code MERCARI_PIPELINE_LAUNCH_JOB} / {@code _IMAGE} is ignored. A common subnetwork is one for Dataflow
      * workers and worker pools: it must not move Spark batches out of the {@code default} subnetwork.
      */
-    public static final Set<String> RUNNER_ONLY_KEYS = Set.of(KEY_JOB, KEY_IMAGE, "spark/" + KEY_SUBNETWORK);
+    public static final Set<String> RUNNER_ONLY_KEYS = Set.of(KEY_JOB, KEY_IMAGE, RUNNER_SPARK + "/" + KEY_SUBNETWORK);
 
     /**
      * Legacy env var names, keyed by "<runner>/<key>" or "<key>" (common). Read as a fallback with a warning.
@@ -77,6 +81,7 @@ public class LaunchDefaults {
     private final Supplier<String> metadataProject;
     private final Supplier<String> metadataRegion;
     private final Supplier<String> metadataServiceAccount;
+    private final Supplier<String> credentialsServiceAccount;
 
     // Metadata lookups are cached for the lifetime of this instance (they never change on one host).
     private final Map<String, Optional<String>> metadataCache = new ConcurrentHashMap<>();
@@ -85,11 +90,13 @@ public class LaunchDefaults {
             final Map<String, String> env,
             final Supplier<String> metadataProject,
             final Supplier<String> metadataRegion,
-            final Supplier<String> metadataServiceAccount) {
+            final Supplier<String> metadataServiceAccount,
+            final Supplier<String> credentialsServiceAccount) {
         this.env = env;
         this.metadataProject = metadataProject;
         this.metadataRegion = metadataRegion;
         this.metadataServiceAccount = metadataServiceAccount;
+        this.credentialsServiceAccount = credentialsServiceAccount;
     }
 
     /** Defaults backed by the real process environment and the GCE metadata server. */
@@ -102,7 +109,8 @@ public class LaunchDefaults {
                             System.getenv(),
                             IAMUtil::getMetadataProject,
                             IAMUtil::getMetadataRegion,
-                            IAMUtil::getMetadataServiceAccount);
+                            IAMUtil::getMetadataServiceAccount,
+                            IAMUtil::getServiceAccount);
                 }
                 cached = instance;
             }
@@ -112,7 +120,7 @@ public class LaunchDefaults {
 
     /** Test hook: defaults from a fixed env map, with no metadata server. */
     public static LaunchDefaults of(final Map<String, String> env) {
-        return new LaunchDefaults(env, () -> null, () -> null, () -> null);
+        return new LaunchDefaults(env, () -> null, () -> null, () -> null, () -> null);
     }
 
     /** {@code MERCARI_PIPELINE_LAUNCH_<RUNNER>_<KEY>} */
@@ -142,7 +150,7 @@ public class LaunchDefaults {
             value = legacy(key);
         }
         if(value == null) {
-            value = fromRuntime(key);
+            value = fromRuntime(runner, key);
         }
         return value;
     }
@@ -224,14 +232,26 @@ public class LaunchDefaults {
         return labels;
     }
 
-    private String fromRuntime(final String key) {
+    private String fromRuntime(final String runner, final String key) {
         return switch (key) {
             case KEY_PROJECT -> Optional.ofNullable(env(ENV_GOOGLE_CLOUD_PROJECT))
                     .orElseGet(() -> metadata(KEY_PROJECT, metadataProject));
             case KEY_REGION -> metadata(KEY_REGION, metadataRegion);
-            case KEY_SERVICE_ACCOUNT -> metadata(KEY_SERVICE_ACCOUNT, metadataServiceAccount);
+            case KEY_SERVICE_ACCOUNT -> RUNNER_SPARK.equals(runner)
+                    ? credentialsServiceAccount()
+                    : metadata(KEY_SERVICE_ACCOUNT, metadataServiceAccount);
             default -> null;
         };
+    }
+
+    /** Not cached: a config with {@code options.gcp.credentials} replaces the credentials of the running server. */
+    private String credentialsServiceAccount() {
+        try {
+            return blank(credentialsServiceAccount.get());
+        } catch (final Throwable e) {
+            LOG.warn("Failed to read the service account of the credentials: {}", e.getMessage());
+            return null;
+        }
     }
 
     private String metadata(final String key, final Supplier<String> supplier) {

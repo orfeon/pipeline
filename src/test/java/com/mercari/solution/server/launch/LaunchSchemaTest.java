@@ -67,6 +67,7 @@ public class LaunchSchemaTest {
                 "MERCARI_PIPELINE_LAUNCH_PRISM_JOB", "mp-job-prism",
                 "MERCARI_PIPELINE_LAUNCH_SPARK_VERSION", "3.0",
                 "MERCARI_PIPELINE_LAUNCH_SPARK_SUBNETWORK", "spark-subnetwork",
+                "MERCARI_PIPELINE_LAUNCH_SPARK_SERVICE_ACCOUNT", "spark@p.iam.gserviceaccount.com",
                 "MERCARI_PIPELINE_DATAFLOW_TEMPLATE_LOCATION", "gs://legacy/template.json"));
         final JsonObject original = schema();
         final JsonObject filled = LaunchSchema.withDefaults(original, defaults);
@@ -107,6 +108,7 @@ public class LaunchSchemaTest {
         Assertions.assertFalse(dataproc.getAsJsonObject("version").has("default"));
         Assertions.assertEquals("spark-subnetwork", dataproc.getAsJsonObject("subnetwork").get(HINT).getAsString());
         Assertions.assertFalse(dataproc.getAsJsonObject("subnetwork").has("default"));
+        Assertions.assertEquals("spark@p.iam.gserviceaccount.com", dataproc.getAsJsonObject("serviceAccount").get(HINT).getAsString());
 
         // the classpath schema itself is untouched
         Assertions.assertFalse(runner(original, "direct").getAsJsonObject("properties").getAsJsonObject("region").has(HINT));

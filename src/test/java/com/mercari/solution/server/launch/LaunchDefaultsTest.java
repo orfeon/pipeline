@@ -71,7 +71,8 @@ public class LaunchDefaultsTest {
         final LaunchDefaults metadata = new LaunchDefaults(new HashMap<>(),
                 () -> { calls[0]++; return "meta-project"; },
                 () -> "asia-northeast1",
-                () -> "sa@meta.iam.gserviceaccount.com");
+                () -> "sa@meta.iam.gserviceaccount.com",
+                () -> "sa@credentials.iam.gserviceaccount.com");
         Assertions.assertEquals("meta-project", metadata.fromEnv("direct", LaunchDefaults.KEY_PROJECT));
         Assertions.assertEquals("meta-project", metadata.fromEnv("dataflow", LaunchDefaults.KEY_PROJECT));
         Assertions.assertEquals(1, calls[0], "metadata lookups are cached");
@@ -81,8 +82,31 @@ public class LaunchDefaultsTest {
         Assertions.assertNull(metadata.fromEnv("direct", CloudRunJobLauncher.KEY_JOB));
 
         final LaunchDefaults failing = new LaunchDefaults(new HashMap<>(),
-                () -> { throw new IllegalStateException("no metadata"); }, () -> null, () -> null);
+                () -> { throw new IllegalStateException("no metadata"); }, () -> null, () -> null,
+                () -> { throw new IllegalArgumentException("no credentials"); });
         Assertions.assertNull(failing.fromEnv("direct", LaunchDefaults.KEY_PROJECT));
+        Assertions.assertNull(failing.fromEnv("spark", LaunchDefaults.KEY_SERVICE_ACCOUNT));
+    }
+
+    @Test
+    public void testServiceAccountOfSparkBatches() {
+        // Dataproc refuses the batch of a service account that names none, and runs that of a person as the person:
+        // what counts is who sends the launch, not the account of the host
+        final String[] sender = {"server@p.iam.gserviceaccount.com"};
+        final Map<String, String> env = new HashMap<>();
+        final LaunchDefaults defaults = new LaunchDefaults(env,
+                () -> null, () -> null, () -> "host@p.iam.gserviceaccount.com", () -> sender[0]);
+        Assertions.assertEquals("server@p.iam.gserviceaccount.com", defaults.fromEnv("spark", LaunchDefaults.KEY_SERVICE_ACCOUNT));
+        Assertions.assertEquals("host@p.iam.gserviceaccount.com", defaults.fromEnv("direct", LaunchDefaults.KEY_SERVICE_ACCOUNT));
+
+        // the credentials of a running server can change
+        sender[0] = null;
+        Assertions.assertNull(defaults.fromEnv("spark", LaunchDefaults.KEY_SERVICE_ACCOUNT));
+
+        env.put("MERCARI_PIPELINE_LAUNCH_SERVICE_ACCOUNT", "common@p.iam.gserviceaccount.com");
+        Assertions.assertEquals("common@p.iam.gserviceaccount.com", defaults.fromEnv("spark", LaunchDefaults.KEY_SERVICE_ACCOUNT));
+        env.put("MERCARI_PIPELINE_LAUNCH_SPARK_SERVICE_ACCOUNT", "spark@p.iam.gserviceaccount.com");
+        Assertions.assertEquals("spark@p.iam.gserviceaccount.com", defaults.fromEnv("spark", LaunchDefaults.KEY_SERVICE_ACCOUNT));
     }
 
     @Test
