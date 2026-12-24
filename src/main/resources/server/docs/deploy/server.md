@@ -33,7 +33,8 @@ match wins:
 3. the runner-specific env var `MERCARI_PIPELINE_LAUNCH_<RUNNER>_<KEY>`,
 4. the common env var `MERCARI_PIPELINE_LAUNCH_<KEY>`,
 5. the environment the server runs in: `GOOGLE_CLOUD_PROJECT`, then the GCE metadata server
-   (project id, region of the Cloud Run service, default service account).
+   (project id, region of the Cloud Run service, default service account). A Spark batch gets the
+   service account whose credentials the server uses, and none if those are a person's.
 
 So a server deployed on Cloud Run in the project and region you launch into needs no
 project/region configuration at all.
@@ -58,7 +59,7 @@ pipeline.
 |---|---|
 | `MERCARI_PIPELINE_LAUNCH_PROJECT` | Project to launch into (fallback: `GOOGLE_CLOUD_PROJECT`, metadata server) |
 | `MERCARI_PIPELINE_LAUNCH_REGION` | Region to launch into (fallback: metadata server) |
-| `MERCARI_PIPELINE_LAUNCH_SERVICE_ACCOUNT` | Service account of the launched workers (Dataflow) / worker pool / Spark batch (fallback: the server's own, via metadata) |
+| `MERCARI_PIPELINE_LAUNCH_SERVICE_ACCOUNT` | Service account of the launched workers (Dataflow) / worker pool (fallback: the server's own, via metadata) / Spark batch (fallback: the one whose credentials the server uses) |
 | `MERCARI_PIPELINE_LAUNCH_SUBNETWORK` | Subnetwork (Dataflow workers; Cloud Run direct VPC egress for worker pools) |
 | `MERCARI_PIPELINE_LAUNCH_STAGING_LOCATION` | `gs://` prefix. Dataflow staging, and where direct launches stage the config (`launch/yyyy/MM/dd/<launchId>/config.yaml`). Without it the config is passed inline (`--config=data:…`, up to ~24KB) |
 | `MERCARI_PIPELINE_LAUNCH_TEMP_LOCATION` | Dataflow temp location |
@@ -109,7 +110,7 @@ The pipeline images themselves (not the server) read `MPIPELINE_CONFIG`,
 | Dataflow Flex Template | `roles/dataflow.developer`; `roles/iam.serviceAccountUser` on the worker service account; write access to the staging/temp buckets |
 | Cloud Run Job | `roles/run.invoker` on the job (plus `run.jobs.get` to describe it — `roles/run.viewer`). No `actAs`: the job's own service account was set when the job was created |
 | Cloud Run Worker Pool | `roles/run.developer`; `roles/iam.serviceAccountUser` on the pool's service account (a service account does **not** implicitly have `actAs` on itself, so grant it even when the pool runs as the server's account) |
-| Dataproc Serverless | `roles/dataproc.editor`; `roles/iam.serviceAccountUser` on the batch's service account, also when that is the server's own. The batch's service account needs `roles/dataproc.serverlessNode` and `roles/dataprocrm.nodeServiceAgent`, and access to the jar and to everything the pipeline reads and writes. A local server that runs with a person's credentials names no service account, and the batch runs with those credentials: the person has to agree to this once, and until then the launch is refused with a link to the consent page |
+| Dataproc Serverless | `roles/dataproc.editor`; `roles/iam.serviceAccountUser` on the batch's service account, also when that is the server's own. The batch's service account needs `roles/dataproc.serverlessNode` and `roles/dataprocrm.nodeServiceAgent`, and access to the jar and to everything the pipeline reads and writes. A server that uses a person's credentials, such as a local one, names no service account, and the batch runs with those credentials: the person has to agree to this once, and until then the launch is refused with a link to the consent page |
 | config staging | `roles/storage.objectAdmin` (or objectCreator) on the staging bucket |
 
 The diagnosis tools additionally need the roles listed in [diagnosis.md](diagnosis.md#3-configure-the-server).

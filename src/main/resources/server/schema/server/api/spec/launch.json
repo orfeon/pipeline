@@ -358,7 +358,7 @@
             "serviceAccount": {
               "type": "string",
               "title": "Service account",
-              "description": "Service account the batch runs as (default: the server environment's service account; without one, the batch uses the credentials of the person the server runs as)",
+              "description": "Service account the batch runs as (default: the server environment, then the service account whose credentials the server uses; if those are a person's, the batch runs with them)",
               "x-launch-default": "SERVICE_ACCOUNT"
             },
             "subnetwork": {

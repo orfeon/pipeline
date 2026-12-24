@@ -387,6 +387,26 @@ public class IAMUtil {
         };
     }
 
+    /**
+     * Email of the service account whose credentials this process uses. Null if they are those of a person, or of a
+     * federated identity that impersonates no service account.
+     */
+    public static String getServiceAccount() {
+        try {
+            return getServiceAccount(GcpCredentialsCache.credentials());
+        } catch (final IOException e) {
+            throw new IllegalArgumentException("Failed to get service account: " + e.getMessage(), e);
+        }
+    }
+
+    static String getServiceAccount(final Credentials credential) {
+        return switch (credential) {
+            case UserCredentials c -> null;
+            case ExternalAccountCredentials c -> c.getServiceAccountEmail();
+            case null, default -> getAccount(credential);
+        };
+    }
+
     public static AccountType accountType(final Credentials credentials) {
         return switch (credentials) {
             case UserCredentials c -> AccountType.USER_ACCOUNT;
