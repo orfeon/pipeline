@@ -69,7 +69,7 @@ pipeline.
 | `MERCARI_PIPELINE_LAUNCH_DIRECT_IMAGE` | Direct image URI for worker pools |
 | `MERCARI_PIPELINE_LAUNCH_DIRECT_CPU` / `_MEMORY` / `_INSTANCES` | Worker pool sizing defaults (`4` / `6Gi` / `1`) |
 | `MERCARI_PIPELINE_LAUNCH_PRISM_JOB` / `_TASK_TIMEOUT` / `_IMAGE` / `_CPU` / `_MEMORY` / `_INSTANCES` | The same keys for `prism` launches: the Cloud Run Job built from the prism image, and the prism image / sizing for worker pools. A `prism` launch never falls back to the `_DIRECT_` job / image (nor to a common one): without `_PRISM_JOB` (or `jobName`) it fails naming the variable to set |
-| `MERCARI_PIPELINE_LAUNCH_SPARK_JARS` / `_VERSION` | Bundled jar (`gs://…`) and Dataproc Serverless runtime version (`3.0`) |
+| `MERCARI_PIPELINE_LAUNCH_SPARK_JARS` / `_VERSION` | Bundled jar (`gs://…`) and [Dataproc Serverless runtime version](https://docs.cloud.google.com/dataproc-serverless/docs/concepts/versions/dataproc-serverless-versions) (`4.0`, which has Spark 4.2 and Java 25) |
 
 Every launched Dataflow job / worker pool carries the labels `mercari-pipeline-version` and
 `mercari-pipeline-user` (the IAP user, from `X-Goog-Authenticated-User-Email`), which the

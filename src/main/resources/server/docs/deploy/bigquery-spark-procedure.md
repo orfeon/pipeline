@@ -16,7 +16,7 @@ cannot choose the config — they only supply the parameters the config asks for
 * The bundled jar (`mvn clean package -DskipTests -Pspark`) uploaded to Cloud Storage.
 * A [Spark connection](https://cloud.google.com/bigquery/docs/connect-to-spark) whose service account can
   read the jar and the config, and can access every source / sink the pipeline touches.
-* A Spark runtime (`runtime_version`) that provides what the jar is built for: Spark 4 and Java 21.
+* A Spark runtime (`runtime_version`) that provides what the jar is built for: Spark 4, and Java 21 or later.
 
 ## Fix the config when creating the procedure
 

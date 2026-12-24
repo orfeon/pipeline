@@ -18,6 +18,11 @@ selects one:
 > record twice. Use `SparkRunner` for streaming pipelines that write to an external system; in the same test it sent each
 > record once, and so did `SparkStructuredStreamingRunner` in batch.
 
+The jar is built for Spark 4.0, the only Spark 4 release line that Beam 2.79 names as supported. It also runs on Spark
+4.2, the version of the Dataproc Serverless runtime that the [server](../deploy/server.md) launches on by default: batch
+and streaming pipelines were tested there with `SparkRunner`. `SparkStructuredStreamingRunner` runs only batch pipelines
+on Spark 4.2; a streaming pipeline fails at the start with a `NoSuchMethodError`.
+
 ## Spark common pipeline options
 
 For both runners.

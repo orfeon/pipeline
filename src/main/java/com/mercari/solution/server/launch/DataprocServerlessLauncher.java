@@ -16,7 +16,8 @@ public class DataprocServerlessLauncher implements Launcher {
     public static final String KEY_JARS = "JARS";
     public static final String KEY_VERSION = "VERSION";
 
-    private static final String DEFAULT_VERSION = "3.0";
+    /** The LTS runtime with Spark 4.2 and Java 25. The launch schema names it in the description of {@code version}. */
+    static final String DEFAULT_VERSION = "4.0";
 
     @Override
     public String runner() {

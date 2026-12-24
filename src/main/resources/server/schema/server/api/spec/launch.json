@@ -352,8 +352,7 @@
             "version": {
               "type": "string",
               "title": "Runtime version",
-              "description": "Dataproc Serverless runtime version",
-              "default": "3.0",
+              "description": "Dataproc Serverless runtime version (default: 4.0, which has Spark 4.2 and Java 25)",
               "x-launch-default": "VERSION"
             }
           }
