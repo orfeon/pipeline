@@ -58,7 +58,7 @@ pipeline.
 |---|---|
 | `MERCARI_PIPELINE_LAUNCH_PROJECT` | Project to launch into (fallback: `GOOGLE_CLOUD_PROJECT`, metadata server) |
 | `MERCARI_PIPELINE_LAUNCH_REGION` | Region to launch into (fallback: metadata server) |
-| `MERCARI_PIPELINE_LAUNCH_SERVICE_ACCOUNT` | Service account of the launched workers (Dataflow) / worker pool (fallback: the server's own, via metadata) |
+| `MERCARI_PIPELINE_LAUNCH_SERVICE_ACCOUNT` | Service account of the launched workers (Dataflow) / worker pool / Spark batch (fallback: the server's own, via metadata) |
 | `MERCARI_PIPELINE_LAUNCH_SUBNETWORK` | Subnetwork (Dataflow workers; Cloud Run direct VPC egress for worker pools) |
 | `MERCARI_PIPELINE_LAUNCH_STAGING_LOCATION` | `gs://` prefix. Dataflow staging, and where direct launches stage the config (`launch/yyyy/MM/dd/<launchId>/config.yaml`). Without it the config is passed inline (`--config=data:…`, up to ~24KB) |
 | `MERCARI_PIPELINE_LAUNCH_TEMP_LOCATION` | Dataflow temp location |
@@ -109,7 +109,7 @@ The pipeline images themselves (not the server) read `MPIPELINE_CONFIG`,
 | Dataflow Flex Template | `roles/dataflow.developer`; `roles/iam.serviceAccountUser` on the worker service account; write access to the staging/temp buckets |
 | Cloud Run Job | `roles/run.invoker` on the job (plus `run.jobs.get` to describe it — `roles/run.viewer`). No `actAs`: the job's own service account was set when the job was created |
 | Cloud Run Worker Pool | `roles/run.developer`; `roles/iam.serviceAccountUser` on the pool's service account (a service account does **not** implicitly have `actAs` on itself, so grant it even when the pool runs as the server's account) |
-| Dataproc Serverless | `roles/dataproc.editor`. The batch runs with the credentials of the account that launches it (the default since runtime 3.0), so that account also needs access to the jar and to everything the pipeline reads and writes. A person has to agree to this once: until then the launch is refused with a link to the consent page |
+| Dataproc Serverless | `roles/dataproc.editor`; `roles/iam.serviceAccountUser` on the batch's service account, also when that is the server's own. The batch's service account needs `roles/dataproc.serverlessNode` and `roles/dataprocrm.nodeServiceAgent`, and access to the jar and to everything the pipeline reads and writes. A local server that runs with a person's credentials names no service account, and the batch runs with those credentials: the person has to agree to this once, and until then the launch is refused with a link to the consent page |
 | config staging | `roles/storage.objectAdmin` (or objectCreator) on the staging bucket |
 
 The diagnosis tools additionally need the roles listed in [diagnosis.md](diagnosis.md#3-configure-the-server).

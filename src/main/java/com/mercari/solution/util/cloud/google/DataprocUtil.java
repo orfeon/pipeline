@@ -18,6 +18,7 @@ public class DataprocUtil {
     public static JsonObject launchServerlessBatchJob(
             final String jarFileUri,
             final String version,
+            final String serviceAccount,
             final String subnetwork,
             final Map<String, String> args,
             final String project,
@@ -25,7 +26,7 @@ public class DataprocUtil {
             final String batchId) {
 
         final String endpoint = String.format(ENDPOINT_BASE, project, region) + "batches" + (batchId != null ? "?batchId=" + batchId : "");
-        final String body = createBatchBody(jarFileUri, version, subnetwork, args);
+        final String body = createBatchBody(jarFileUri, version, serviceAccount, subnetwork, args);
 
         try(final HttpClient client = HttpClient.newHttpClient()) {
             final String accessToken = IAMUtil.getAccessToken().getTokenValue();
@@ -51,14 +52,24 @@ public class DataprocUtil {
      * Spark SQL but not the RDDs of SparkRunner), a Lakehouse catalog (the batch is refused if the BigLake API is not
      * enabled in the project), a network managed by Google without Cloud NAT, VPC peering or Cloud VPN, and one hour.
      *
+     * @param serviceAccount the account that the batch runs as. Null leaves it to the runtime: since 3.0 a batch then
+     *                       runs with the credentials of the person who launches it, and Dataproc refuses the batch of a
+     *                       service account
      * @param subnetwork name or URI of another subnetwork than {@code default}, or null
      */
     static String createBatchBody(
             final String jarFileUri,
             final String version,
+            final String serviceAccount,
             final String subnetwork,
             final Map<String, String> args) {
 
+        final JsonObject executionConfig = new JsonObject();
+        if(serviceAccount != null) {
+            executionConfig.addProperty("serviceAccount", serviceAccount);
+        }
+        executionConfig.addProperty("subnetworkUri", subnetwork == null ? "default" : subnetwork);
+        executionConfig.addProperty("ttl", "14400s");
         final List<String> argsList = args.entrySet().stream()
                 .map(e -> String.format("\"%s=%s\"",e.getKey() , e.getValue()))
                 .toList();
@@ -80,13 +91,10 @@ public class DataprocUtil {
                 }
               },
               "environmentConfig": {
-                "executionConfig": {
-                  "subnetworkUri": %s,
-                  "ttl": "14400s"
-                }
+                "executionConfig": %s
               }
             }
-            """, jarFileUri, argsList, version, new Gson().toJson(subnetwork == null ? "default" : subnetwork));
+            """, jarFileUri, argsList, version, executionConfig);
     }
 
 }

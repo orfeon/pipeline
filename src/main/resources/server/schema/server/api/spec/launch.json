@@ -355,6 +355,12 @@
               "description": "Dataproc Serverless runtime version (default: 4.0, which has Spark 4.2 and Java 25)",
               "x-launch-default": "VERSION"
             },
+            "serviceAccount": {
+              "type": "string",
+              "title": "Service account",
+              "description": "Service account the batch runs as (default: the server environment's service account; without one, the batch uses the credentials of the person the server runs as)",
+              "x-launch-default": "SERVICE_ACCOUNT"
+            },
             "subnetwork": {
               "type": "string",
               "title": "Subnetwork",

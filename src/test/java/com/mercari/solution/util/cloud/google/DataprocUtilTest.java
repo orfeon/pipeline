@@ -12,7 +12,7 @@ public class DataprocUtilTest {
     @Test
     public void testBatchBody() {
         // DataprocServerlessLauncher passes the config JSON-escaped
-        final String body = DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", null,
+        final String body = DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", null, null,
                 Map.of("--config", "{\\\"sources\\\":[]}"));
         final JsonObject batch = new Gson().fromJson(body, JsonObject.class);
 
@@ -26,7 +26,7 @@ public class DataprocUtilTest {
     @Test
     public void testBatchBodyNamesWhatRuntime4ChangedTheDefaultOf() {
         final JsonObject batch = new Gson()
-                .fromJson(DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", null, Map.of()), JsonObject.class);
+                .fromJson(DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", null, null, Map.of()), JsonObject.class);
 
         final JsonObject properties = batch.getAsJsonObject("runtimeConfig").getAsJsonObject("properties");
         // else the premium tier
@@ -44,9 +44,23 @@ public class DataprocUtilTest {
     public void testBatchBodySubnetwork() {
         final String subnetwork = "projects/host/regions/asia-northeast1/subnetworks/spark";
         final JsonObject batch = new Gson()
-                .fromJson(DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", subnetwork, Map.of()), JsonObject.class);
+                .fromJson(DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", null, subnetwork, Map.of()), JsonObject.class);
         Assertions.assertEquals(subnetwork, batch.getAsJsonObject("environmentConfig")
                 .getAsJsonObject("executionConfig").get("subnetworkUri").getAsString());
+    }
+
+    @Test
+    public void testBatchBodyServiceAccount() {
+        final String serviceAccount = "server@project.iam.gserviceaccount.com";
+        Assertions.assertEquals(serviceAccount, executionConfig(serviceAccount).get("serviceAccount").getAsString());
+        // a server that runs as a person: the batch uses the credentials of that person
+        Assertions.assertFalse(executionConfig(null).has("serviceAccount"));
+    }
+
+    private static JsonObject executionConfig(final String serviceAccount) {
+        return new Gson()
+                .fromJson(DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", serviceAccount, null, Map.of()), JsonObject.class)
+                .getAsJsonObject("environmentConfig").getAsJsonObject("executionConfig");
     }
 
 }

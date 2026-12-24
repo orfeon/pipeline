@@ -77,6 +77,8 @@ public class LaunchDefaultsTest {
         Assertions.assertEquals(1, calls[0], "metadata lookups are cached");
         Assertions.assertEquals("asia-northeast1", metadata.fromEnv("direct", LaunchDefaults.KEY_REGION));
         Assertions.assertEquals("sa@meta.iam.gserviceaccount.com", metadata.fromEnv("direct", LaunchDefaults.KEY_SERVICE_ACCOUNT));
+        // Dataproc refuses the batch of a server that runs as a service account and names none
+        Assertions.assertEquals("sa@meta.iam.gserviceaccount.com", metadata.fromEnv("spark", LaunchDefaults.KEY_SERVICE_ACCOUNT));
         // keys without a runtime fallback stay unresolved
         Assertions.assertNull(metadata.fromEnv("direct", CloudRunJobLauncher.KEY_JOB));
 
