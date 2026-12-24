@@ -27,6 +27,7 @@ public class DatastoreSource extends Source {
     private static class Parameters implements Serializable {
 
         private String projectId;
+        private String databaseId;
         private String gql;
         private String kind;
         private String namespace;
@@ -85,6 +86,10 @@ public class DatastoreSource extends Source {
                         .ofNullable(parameters.projectId)
                         .orElseGet(OptionUtil::getDefaultProject))
                 .withLiteralGqlQuery(parameters.gql);
+
+        if(parameters.databaseId != null) {
+            read = read.withDatabaseId(parameters.databaseId);
+        }
 
         if(parameters.namespace != null) {
             read = read.withNamespace(parameters.namespace);

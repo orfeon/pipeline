@@ -20,6 +20,10 @@
         "projectId": {
           "type": "string"
         },
+        "databaseId": {
+          "type": "string",
+          "description": "Named database to write to. Default: the default database of the project"
+        },
         "kind": {
           "type": "string"
         },

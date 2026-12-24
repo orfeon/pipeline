@@ -3,11 +3,16 @@ package com.mercari.solution.module.sink;
 import com.mercari.solution.MPipeline;
 import com.mercari.solution.config.Config;
 import com.mercari.solution.module.MCollection;
+import org.apache.beam.sdk.Pipeline;
+import org.apache.beam.sdk.runners.TransformHierarchy;
 import org.apache.beam.sdk.testing.TestPipeline;
+import org.apache.beam.sdk.transforms.display.DisplayData;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Assembly-only tests for the datastore sink (no Datastore is contacted: the pipeline is not run).
@@ -80,6 +85,70 @@ public class DatastoreSinkTest {
 
         Assertions.assertTrue(outputs.containsKey("after"), "outputs: " + outputs.keySet());
         Assertions.assertTrue(outputs.containsKey("datastoreSink"), "outputs: " + outputs.keySet());
+    }
+
+    /**
+     * The database of the source and that of the sink are the ones Beam sends the requests to, which its steps show as
+     * their display data. Before 2.79 Beam dropped that of a write or a delete when another setting followed it.
+     */
+    @Test
+    public void testDatabaseId() throws Exception {
+        for(final boolean delete : new boolean[]{false, true}) {
+            for(final boolean enableRampupThrottling : new boolean[]{false, true}) {
+                final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+                MPipeline.apply(pipeline, Config.load("""
+                        {
+                          "sources": [
+                            {
+                              "name": "datastore",
+                              "module": "datastore",
+                              "parameters": {
+                                "projectId": "test-project",
+                                "databaseId": "from-database",
+                                "gql": "SELECT * FROM MyKind",
+                                "namespace": "ns",
+                                "numQuerySplits": 1,
+                                "emulatorHost": "localhost:8081"
+                              },
+                              "schema": {
+                                "fields": [ { "name": "id", "type": "string" } ]
+                              }
+                            }
+                          ],
+                          "sinks": [
+                            {
+                              "name": "datastoreSink",
+                              "module": "datastore",
+                              "inputs": ["datastore"],
+                              "parameters": {
+                                "projectId": "test-project",
+                                "databaseId": "to-database",
+                                "kind": "MyKind",
+                                "keyFields": ["id"],
+                                "delete": %s,
+                                "enableRampupThrottling": %s,
+                                "emulatorHost": "localhost:8081"
+                              }
+                            }
+                          ]
+                        }
+                        """.formatted(delete, enableRampupThrottling)));
+
+                final Set<Object> databaseIds = new HashSet<>();
+                pipeline.traverseTopologically(new Pipeline.PipelineVisitor.Defaults() {
+                    @Override
+                    public CompositeBehavior enterCompositeTransform(final TransformHierarchy.Node node) {
+                        if(node.getTransform() != null) {
+                            DisplayData.from(node.getTransform()).items().stream()
+                                    .filter(item -> "databaseId".equals(item.getKey()))
+                                    .forEach(item -> databaseIds.add(item.getValue()));
+                        }
+                        return CompositeBehavior.ENTER_TRANSFORM;
+                    }
+                });
+                Assertions.assertEquals(Set.of("from-database", "to-database"), databaseIds);
+            }
+        }
     }
 
 }
