@@ -1,0 +1,41 @@
+package com.mercari.solution.util.cloud.google;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+import java.util.Map;
+
+public class DataprocUtilTest {
+
+    @Test
+    public void testBatchBody() {
+        // DataprocServerlessLauncher passes the config JSON-escaped
+        final String body = DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0",
+                Map.of("--config", "{\\\"sources\\\":[]}"));
+        final JsonObject batch = new Gson().fromJson(body, JsonObject.class);
+
+        final JsonObject sparkBatch = batch.getAsJsonObject("sparkBatch");
+        Assertions.assertEquals("com.mercari.solution.MPipeline", sparkBatch.get("mainClass").getAsString());
+        Assertions.assertEquals("gs://bucket/pipeline.jar", sparkBatch.getAsJsonArray("jarFileUris").get(0).getAsString());
+        Assertions.assertEquals("--config={\"sources\":[]}", sparkBatch.getAsJsonArray("args").get(0).getAsString());
+        Assertions.assertEquals("4.0", batch.getAsJsonObject("runtimeConfig").get("version").getAsString());
+    }
+
+    @Test
+    public void testBatchBodyNamesWhatRuntime4ChangedTheDefaultOf() {
+        final JsonObject batch = new Gson()
+                .fromJson(DataprocUtil.createBatchBody("gs://bucket/pipeline.jar", "4.0", Map.of()), JsonObject.class);
+
+        // else the premium tier
+        Assertions.assertEquals("standard", batch.getAsJsonObject("runtimeConfig")
+                .getAsJsonObject("properties").get("dataproc.tier").getAsString());
+        final JsonObject executionConfig = batch.getAsJsonObject("environmentConfig").getAsJsonObject("executionConfig");
+        // else a network that Google manages
+        Assertions.assertEquals("default", executionConfig.get("subnetworkUri").getAsString());
+        // else one hour
+        Assertions.assertEquals("14400s", executionConfig.get("ttl").getAsString());
+    }
+
+}

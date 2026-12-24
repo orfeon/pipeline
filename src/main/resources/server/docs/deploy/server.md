@@ -18,7 +18,7 @@ options still take precedence).
 | `direct` | `cloudRunJob` (default) | `jobs.run` on a **pre-created** Cloud Run Job built from the direct image, overriding its container args with `--config=…` / `--args.*` | the job exists ([Cloud Run Jobs](cloud-run-jobs.md#launch-from-the-pipeline-builder)) |
 | `direct` | `cloudRunWorkerPool` | creates a Cloud Run Worker Pool running the config until you delete it | direct image URI ([Worker Pools](cloud-run-worker-pools.md#launch-from-the-pipeline-builder)) |
 | `prism` | `cloudRunJob` (default) / `cloudRunWorkerPool` | the same two targets with a job / image built from the **prism** profile (Beam's portable local runner) — prefer it over `direct` for pipelines with keyed stages over coarse or global keys, such as `feature` transforms; in-memory, so subset-sized inputs | a prism job exists / prism image URI ([Cloud Run Jobs](cloud-run-jobs.md#running-with-the-prism-image), [Deploy Prism](README.md#deploy-prism-runner-for-local--cloud-run-execution)) |
-| `spark` | `dataprocServerless` (default) | Dataproc Serverless batch with the bundled jar | jar on GCS ([deploy](README.md#build-bundled-jar-for-apache-flink--apache-spark)) |
+| `spark` | `dataprocServerless` (default) | Dataproc Serverless batch with the bundled jar, on the standard tier and in the region's `default` subnetwork; it is stopped after 4 hours | jar on GCS ([deploy](README.md#build-bundled-jar-for-apache-flink--apache-spark)); a `default` subnetwork in the region, which must not be dual-stack (runtime 4.0 does not support that) |
 
 ### How each value is resolved
 

@@ -23,25 +23,8 @@ public class DataprocUtil {
             final String region,
             final String batchId) {
 
-        final List<String> argsList = args.entrySet().stream()
-                .map(e -> String.format("\"%s=%s\"",e.getKey() , e.getValue()))
-                .toList();
-
         final String endpoint = String.format(ENDPOINT_BASE, project, region) + "batches" + (batchId != null ? "?batchId=" + batchId : "");
-        final String body = String.format("""
-            {
-              "sparkBatch": {
-                "mainClass": "com.mercari.solution.MPipeline",
-                "jarFileUris": [
-                  "%s"
-                ],
-                "args": %s
-              },
-              "runtimeConfig": {
-                "version": "%s"
-              }
-            }
-            """, jarFileUri, argsList, version);
+        final String body = createBatchBody(jarFileUri, version, args);
 
         try(final HttpClient client = HttpClient.newHttpClient()) {
             final String accessToken = IAMUtil.getAccessToken().getTokenValue();
@@ -59,6 +42,41 @@ public class DataprocUtil {
         } catch (IOException | InterruptedException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * Names the tier, the subnetwork and the time limit that the runtimes up to 3.0 use when a request leaves them out.
+     * Runtime 4.0 changed all three: to the premium tier (a higher rate, for an engine that speeds up Spark SQL but not
+     * the RDDs of SparkRunner), a network managed by Google without Cloud NAT, VPC peering or Cloud VPN, and one hour.
+     */
+    static String createBatchBody(final String jarFileUri, final String version, final Map<String, String> args) {
+        final List<String> argsList = args.entrySet().stream()
+                .map(e -> String.format("\"%s=%s\"",e.getKey() , e.getValue()))
+                .toList();
+
+        return String.format("""
+            {
+              "sparkBatch": {
+                "mainClass": "com.mercari.solution.MPipeline",
+                "jarFileUris": [
+                  "%s"
+                ],
+                "args": %s
+              },
+              "runtimeConfig": {
+                "version": "%s",
+                "properties": {
+                  "dataproc.tier": "standard"
+                }
+              },
+              "environmentConfig": {
+                "executionConfig": {
+                  "subnetworkUri": "default",
+                  "ttl": "14400s"
+                }
+              }
+            }
+            """, jarFileUri, argsList, version);
     }
 
 }
