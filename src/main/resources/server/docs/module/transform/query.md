@@ -633,8 +633,9 @@ Notes:
   module's error handling as usual).
 - The `cache` block is not supported (the buffer changes with every element).
 - **Runner support**: requires `OrderedListState` and (batch)
-  `@RequiresTimeSortedInput` — supported on Dataflow and the Direct runner;
-  check the Beam capability matrix before using Flink/Spark.
+  `@RequiresTimeSortedInput` — supported on Dataflow, Flink, Prism and the
+  Direct runner. On Spark only batch pipelines can use it, with
+  `SparkStructuredStreamingRunner`.
 
 ## Built-in functions
 

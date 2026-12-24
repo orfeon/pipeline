@@ -79,7 +79,8 @@ public class BigQueryChangeMerge extends PTransform<PCollection<MElement>, PColl
             String stagingTable,
             boolean partitionFilter,
             boolean ignoreUnknownColumns,
-            String kmsKey) implements Serializable {
+            String kmsKey,
+            String reservation) implements Serializable {
     }
 
     private final Settings settings;
@@ -141,6 +142,9 @@ public class BigQueryChangeMerge extends PTransform<PCollection<MElement>, PColl
                 .withoutValidation();
         if(settings.kmsKey() != null) {
             write = write.withKmsKey(settings.kmsKey());
+        }
+        if(settings.reservation() != null) {
+            write = write.withLoadJobReservation(settings.reservation());
         }
         if(gcsTempLocation != null) {
             write = write.withCustomGcsTempLocation(ValueProvider.StaticValueProvider.of(gcsTempLocation));
@@ -204,7 +208,7 @@ public class BigQueryChangeMerge extends PTransform<PCollection<MElement>, PColl
         final String jobId = BigQueryUtil.getTableReference(settings.stagingTable(), projectId).getTableId()
                 + "-" + StringFunctions.sha256Hex(destination).substring(0, 16);
 
-        final Job contentsJob = run(bigquery, projectId, table, jobId + "-contents", destination,
+        final Job contentsJob = run(bigquery, projectId, settings, table, jobId + "-contents", destination,
                 BigQueryMergeStatement.contentsQuery(settings.stagingTable()));
         final BigQueryMergeStatement.Contents contents = contents(firstRow(bigquery, contentsJob));
         final BigQueryMergeStatement statement = BigQueryMergeStatement.of(
@@ -215,7 +219,7 @@ public class BigQueryChangeMerge extends PTransform<PCollection<MElement>, PColl
             final String query = statement.partitionsQuery();
             if(query != null) {
                 final List<TableCell> row = firstRow(bigquery, run(
-                        bigquery, projectId, table, jobId + "-partitions", destination, query));
+                        bigquery, projectId, settings, table, jobId + "-partitions", destination, query));
                 partitions = new BigQueryMergeStatement.Partitions(texts(row.get(0)), number(row.get(1)));
             }
             // a table without partitions has nothing to limit
@@ -228,7 +232,7 @@ public class BigQueryChangeMerge extends PTransform<PCollection<MElement>, PColl
             }
         }
 
-        final Job job = run(bigquery, projectId, table, jobId + "-merge", destination, statement.mergeQuery(partitions));
+        final Job job = run(bigquery, projectId, settings, table, jobId + "-merge", destination, statement.mergeQuery(partitions));
         final DmlStatistics dml = job.getStatistics().getQuery().getDmlStats();
         final Map<String, Object> values = new HashMap<>();
         values.put("table", BigQueryMergeStatement.tableName(reference));
@@ -246,11 +250,17 @@ public class BigQueryChangeMerge extends PTransform<PCollection<MElement>, PColl
     private static Job run(
             final Bigquery bigquery,
             final String projectId,
+            final Settings settings,
             final Table table,
             final String jobId,
             final String destination,
             final String query) throws IOException, InterruptedException {
 
+        return BigQueryUtil.runJob(
+                bigquery, projectId, table.getLocation(), jobId, jobConfiguration(settings, destination, query));
+    }
+
+    static JobConfiguration jobConfiguration(final Settings settings, final String destination, final String query) {
         final JobConfigurationQuery configuration = new JobConfigurationQuery()
                 .setQuery(query)
                 .setUseLegacySql(false)
@@ -259,8 +269,9 @@ public class BigQueryChangeMerge extends PTransform<PCollection<MElement>, PColl
                         .setName(BigQueryMergeStatement.PARAMETER_DESTINATION)
                         .setParameterType(new QueryParameterType().setType("STRING"))
                         .setParameterValue(new QueryParameterValue().setValue(destination))));
-        return BigQueryUtil.runJob(bigquery, projectId, table.getLocation(), jobId,
-                new JobConfiguration().setQuery(configuration));
+        return new JobConfiguration()
+                .setQuery(configuration)
+                .setReservation(settings.reservation());
     }
 
     private static List<TableCell> firstRow(final Bigquery bigquery, final Job job) throws IOException {

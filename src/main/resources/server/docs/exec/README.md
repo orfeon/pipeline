@@ -207,4 +207,5 @@ spark-submit \
 
 * Note:
   * If the pipeline uses Google Cloud modules (BigQuery, Spanner, GCS, ...), the cluster workers need Google Cloud credentials (e.g. set `GOOGLE_APPLICATION_CREDENTIALS` on the workers).
+  * The jar also contains Beam's newer, still experimental runner, `--runner=SparkStructuredStreamingRunner`. [Spark Options](../options/spark.md) describes the difference.
   * To start the pipeline from BigQuery SQL (`CALL`), see [Run Pipeline as a BigQuery stored procedure for Apache Spark](../deploy/bigquery-spark-procedure.md).

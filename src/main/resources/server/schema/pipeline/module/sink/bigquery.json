@@ -103,6 +103,11 @@
         "kmsKey": {
           "type": "string",
           "title": "KMS Key"
+        },
+        "reservation": {
+          "type": "string",
+          "title": "Reservation",
+          "description": "(method FILE_LOADS) Reservation the jobs run in: projects/{project}/locations/{location}/reservations/{reservation}"
         }
       }
     }

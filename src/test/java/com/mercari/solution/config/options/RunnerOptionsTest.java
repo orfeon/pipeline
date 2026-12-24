@@ -128,6 +128,9 @@ public class RunnerOptionsTest {
                     "numberOfExecutionRetries": 3,
                     "objectReuse": true,
                     "maxBundleSize": 500,
+                    "sourceStaticSplitThresholdMb": 0,
+                    "lazyBatchGroupingInputs": false,
+                    "lengthPrefixBatchRecords": false,
                     "filesToStage": ["/opt/a.jar"]
                   }
                 }
@@ -149,6 +152,11 @@ public class RunnerOptionsTest {
         Assertions.assertEquals(3, get(pipelineOptions, clazz, "getNumberOfExecutionRetries"));
         Assertions.assertEquals(true, get(pipelineOptions, clazz, "getObjectReuse"));
         Assertions.assertEquals(500L, get(pipelineOptions, clazz, "getMaxBundleSize"));
+        Assertions.assertEquals(0L, get(pipelineOptions, clazz, "getSourceStaticSplitThresholdMb"));
+        Assertions.assertEquals(false, get(pipelineOptions, clazz, "getLazyBatchGroupingInputs"));
+        Assertions.assertEquals(false, get(pipelineOptions, clazz, "getLengthPrefixBatchRecords"));
+        // not in the config: the default of the runner
+        Assertions.assertEquals(true, get(pipelineOptions, clazz, "getSortedBatchCombine"));
         Assertions.assertEquals(List.of("/opt/a.jar"), get(pipelineOptions, clazz, "getFilesToStage"));
     }
 
@@ -162,6 +170,7 @@ public class RunnerOptionsTest {
                     "storageLevel": "MEMORY_AND_DISK",
                     "batchIntervalMillis": 1000,
                     "readTimePercentage": 0.2,
+                    "maxRecordsPerBatch": 100,
                     "cacheDisabled": true,
                     "usesProvidedSparkContext": false,
                     "filesToStage": ["/opt/a.jar"]
@@ -177,6 +186,13 @@ public class RunnerOptionsTest {
         Assertions.assertEquals(true, get(pipelineOptions, clazz, "isCacheDisabled"));
         Assertions.assertEquals(false, get(pipelineOptions, clazz, "getUsesProvidedSparkContext"));
         Assertions.assertEquals(List.of("/opt/a.jar"), get(pipelineOptions, clazz, "getFilesToStage"));
+
+        // the options that SparkStructuredStreamingRunner shares reach its own view as well
+        final Class<? extends PipelineOptions> structured = runnerOptionsClass("org.apache.beam.runners.spark.structuredstreaming.SparkStructuredStreamingPipelineOptions");
+        Assertions.assertEquals("local[2]", get(pipelineOptions, structured, "getSparkMaster"));
+        Assertions.assertEquals("MEMORY_AND_DISK", get(pipelineOptions, structured, "getStorageLevel"));
+        Assertions.assertEquals(100L, get(pipelineOptions, structured, "getMaxRecordsPerBatch"));
+        Assertions.assertEquals(List.of("/opt/a.jar"), get(pipelineOptions, structured, "getFilesToStage"));
     }
 
 }

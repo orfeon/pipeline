@@ -47,6 +47,9 @@ public class SpannerChangeStreamIT {
     private static final String INSTANCE = "test-instance";
     private static final String DATABASE = "testdb";
     private static final String REPLICA = "replicadb";
+    private static final String METADATA_PROJECT = "metadata-project";
+    private static final String METADATA_INSTANCE = "metadata-instance";
+    private static final String METADATA_DATABASE = "metadatadb";
     private static final String CUSTOMERS = "CREATE TABLE Customers ( customerId INT64 NOT NULL, name STRING(64) ) PRIMARY KEY (customerId)";
     private static final String ORDERS = "CREATE TABLE Orders ( customerId INT64 NOT NULL, orderId INT64 NOT NULL, item STRING(64) ) "
             + "PRIMARY KEY (customerId, orderId), INTERLEAVE IN PARENT Customers ON DELETE CASCADE";
@@ -112,6 +115,24 @@ public class SpannerChangeStreamIT {
                     Mutation.delete("Customers", Key.of(1L)),
                     Mutation.delete("Orders", Key.of(2L, 0L)))));
             deletedAt = client.write(List.of(Mutation.delete("T", Key.of("k0"))));
+        }
+        try(final Spanner spanner = SpannerOptions.newBuilder()
+                .setProjectId(METADATA_PROJECT)
+                .setEmulatorHost(emulator.getEmulatorGrpcEndpoint())
+                .setCredentials(NoCredentials.getInstance())
+                .build()
+                .getService()) {
+
+            spanner.getInstanceAdminClient()
+                    .createInstance(InstanceInfo.newBuilder(InstanceId.of(METADATA_PROJECT, METADATA_INSTANCE))
+                            .setInstanceConfigId(InstanceConfigId.of(METADATA_PROJECT, "emulator-config"))
+                            .setDisplayName("integration-test")
+                            .setNodeCount(1)
+                            .build())
+                    .get(60, TimeUnit.SECONDS);
+            spanner.getDatabaseAdminClient()
+                    .createDatabase(METADATA_INSTANCE, METADATA_DATABASE, List.of())
+                    .get(60, TimeUnit.SECONDS);
         }
     }
 
@@ -319,6 +340,19 @@ public class SpannerChangeStreamIT {
             }
         }
         return rows;
+    }
+
+    /** The unbounded read, up to a commit that is over. Its metadata database is only in the other project. */
+    @Test
+    public void testUnboundedReadWithMetadataProject() throws Exception {
+        final TestPipeline pipeline = createPipeline();
+        final Map<String, MCollection> outputs = MPipeline.apply(pipeline, Config.load(config("TStream", """
+                "metadataProjectId": "%s", "metadataInstance": "%s", "metadataDatabase": "%s",
+                "inclusiveStartAt": "%s", "inclusiveEndAt": "%s"
+                """.formatted(METADATA_PROJECT, METADATA_INSTANCE, METADATA_DATABASE, commits.get(0), commits.get(39)), "")));
+        Assertions.assertEquals(PCollection.IsBounded.UNBOUNDED, outputs.get("normalize").isBounded());
+        assertSequences(outputs.get("normalize").getCollection(), 0, 40);
+        pipeline.run().waitUntilFinish();
     }
 
     @Test

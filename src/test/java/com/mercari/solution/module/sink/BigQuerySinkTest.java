@@ -8,6 +8,7 @@ import com.mercari.solution.module.MCollection;
 import com.mercari.solution.module.MElement;
 import com.mercari.solution.module.Schema;
 import org.apache.beam.sdk.io.gcp.bigquery.BigQueryIO;
+import org.apache.beam.sdk.io.gcp.bigquery.BigQueryOptions;
 import org.apache.beam.sdk.options.PipelineOptions;
 import org.apache.beam.sdk.options.PipelineOptionsFactory;
 import org.apache.beam.sdk.testing.TestPipeline;
@@ -318,6 +319,59 @@ public class BigQuerySinkTest {
                   ]
                 }
                 """.formatted(parameters.strip());
+    }
+
+    @Test
+    public void testReservation() throws Exception {
+        final String reservation = "\"reservation\": \"projects/p/locations/US/reservations/r\"";
+        // the method of a batch pipeline without method is FILE_LOADS
+        MPipeline.apply(cdcMergePipeline(), Config.load(writeConfig(reservation)));
+        MPipeline.apply(cdcMergePipeline(), Config.load(writeConfig(reservation + ", \"method\": \"FILE_LOADS\"")));
+        MPipeline.apply(cdcMergePipeline(), Config.load(cdcMergeConfig(
+                "\"table\": \"myproject.mydataset.${table}\", " + reservation)));
+
+        // the value reaches BigQueryIO: it refuses a reservation once an option changes what DEFAULT stands for
+        final TestPipeline storageWriteApi = cdcMergePipeline();
+        storageWriteApi.getOptions().as(BigQueryOptions.class).setUseStorageWriteApi(true);
+        final Exception refused = Assertions.assertThrows(Exception.class, () -> MPipeline.apply(
+                storageWriteApi, Config.load(writeConfig(reservation))));
+        Assertions.assertTrue(refused.toString().contains("withLoadJobReservation"), refused.toString());
+    }
+
+    @Test
+    public void testReservationRequiresFileLoads() {
+        final String reservation = "\"reservation\": \"projects/p/locations/US/reservations/r\"";
+        for(final String method : List.of("STREAMING_INSERTS", "STORAGE_WRITE_API", "STORAGE_API_AT_LEAST_ONCE")) {
+            final IllegalModuleException e = Assertions.assertThrows(IllegalModuleException.class, () -> MPipeline.apply(
+                    cdcMergePipeline(), Config.load(writeConfig(reservation + ", \"method\": \"" + method + "\""))));
+            Assertions.assertTrue(e.getMessage().contains("requires method: FILE_LOADS. got: " + method), e.getMessage());
+        }
+        // cdc mode without method uses the Storage Write API
+        final IllegalModuleException e = Assertions.assertThrows(IllegalModuleException.class, () -> MPipeline.apply(
+                cdcMergePipeline(), Config.load(cdcMergeConfig(
+                        "\"table\": \"myproject.mydataset.${table}\", " + reservation)
+                        .replace("\"method\": \"FILE_LOADS\",", ""))));
+        Assertions.assertTrue(e.getMessage().contains("requires method: FILE_LOADS"), e.getMessage());
+    }
+
+    private static String writeConfig(final String parameters) {
+        return """
+                {
+                  "sources": [%s],
+                  "sinks": [
+                    {
+                      "name": "bigquerySink",
+                      "module": "bigquery",
+                      "inputs": ["create"],
+                      "parameters": {
+                        "table": "myproject.mydataset.mytable",
+                        "writeDisposition": "WRITE_APPEND",
+                        %s
+                      }
+                    }
+                  ]
+                }
+                """.formatted(CREATE_SOURCE_JSON, parameters);
     }
 
     @Test

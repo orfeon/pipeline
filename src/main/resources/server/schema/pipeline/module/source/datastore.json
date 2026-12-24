@@ -24,6 +24,11 @@
           "title": "Project ID",
           "description": "GCP Project ID"
         },
+        "databaseId": {
+          "type": "string",
+          "title": "Database ID",
+          "description": "Named database to read from. Default: the default database of the project"
+        },
         "gql": {
           "type": "string",
           "title": "GQL",

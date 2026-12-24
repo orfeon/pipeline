@@ -68,6 +68,8 @@ public final class ScreenStages {
     private ScreenStages() {}
 
     private static final String SEP = String.valueOf((char) 1);
+    /** the key of the seed among the partial sums, dropped before the report (never a column or a sums key) */
+    private static final int SEED_KEY = Integer.MIN_VALUE;
 
     public record Outputs(PCollection<MElement> records, PCollection<MElement> summary, PCollection<MElement> suggestions, PCollection<BadRecord> failures) {}
 
@@ -148,8 +150,10 @@ public final class ScreenStages {
         final List<PCollectionView<?>> finalizeSideInputs = new ArrayList<>();
         if (spec.hasConditioning()) {
             final ConditioningScorer scorer = new ConditioningScorer(spec);
-            // singleton views over default-carrying global Combines: every pass yields exactly one element (an
-            // empty vector when nothing was evaluated), so the state chain never has an unready or empty view
+            // singleton views over global Combines that always yield exactly one element (an empty vector when nothing
+            // was evaluated), so the state chain never has an unready or empty view; the partial sums have a seed, which
+            // adds nothing, for the same reason (a step waiting for a view that turns out empty may never run on the
+            // DirectRunner: VectorAccumulator.SumPass, engine doc §6)
             final PCollectionView<VectorAccumulator> momentsView = rows
                     .apply("ConditioningMoments", ParDo.of(new MomentsDoFn(spec)))
                     .setCoder(VectorAccumulator.CODER)
@@ -169,7 +173,7 @@ public final class ScreenStages {
                 final PCollection<VectorAccumulator> evaluation = fitUnits
                         .apply("ConditioningFit" + it, ParDo.of(new FitPassDoFn(spec, momentsView, state)).withSideInputs(momentsView, state))
                         .setCoder(VectorAccumulator.CODER)
-                        .apply("ConditioningFit" + it + "_Combine", Combine.globally(new VectorAccumulator.Fn()));
+                        .apply("ConditioningFit" + it + "_Combine", new VectorAccumulator.SumPass());
                 state = evaluation
                         .apply("ConditioningFit" + it + "_Advance", ParDo.of(new AdvanceDoFn(spec, state)).withSideInputs(state))
                         .setCoder(SerializableCoder.of(FitState.class))
@@ -181,9 +185,13 @@ public final class ScreenStages {
             final PCollectionView<WindowQuantiles> partialQuantilesView = spec.needsWindowQuantiles() ? quantilesView : null;
             final List<PCollectionView<?>> partialSideInputs = new ArrayList<>(List.of(momentsView, fitView));
             if (partialQuantilesView != null) partialSideInputs.add(partialQuantilesView);
-            partialView = units
+            final Coder<KV<Integer, PartialAccumulator>> partialCoder = KvCoder.of(VarIntCoder.of(), PartialAccumulator.CODER);
+            final PCollection<KV<Integer, PartialAccumulator>> partials = units
                     .apply("ConditioningPartial", ParDo.of(new PartialPassDoFn(spec, momentsView, fitView, partialQuantilesView)).withSideInputs(partialSideInputs))
-                    .setCoder(KvCoder.of(VarIntCoder.of(), PartialAccumulator.CODER))
+                    .setCoder(partialCoder);
+            partialView = PCollectionList.of(partials)
+                    .and(input.getPipeline().apply("ConditioningPartial_Seed", Create.of(KV.of(SEED_KEY, new PartialAccumulator())).withCoder(partialCoder)))
+                    .apply("ConditioningPartial_Flatten", Flatten.pCollections())
                     .apply("ConditioningPartial_Combine", Combine.perKey(new PartialAccumulator.Fn()))
                     .apply("ConditioningPartial_View", View.asMap());
             finalizeSideInputs.add(fitView);
@@ -700,6 +708,7 @@ public final class ScreenStages {
                 fit = c.sideInput(fitView);
                 // Combine.perKey in the global window: exactly one accumulator per key
                 partials = new HashMap<>(c.sideInput(partialView));
+                partials.remove(SEED_KEY);
             }
             // the bins' geometry: the suggestions' representatives, the pass list's edges of a passing block, the pair
             // grids' edges and the joint's candidate minima

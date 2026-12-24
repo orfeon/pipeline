@@ -7,6 +7,8 @@ import org.apache.beam.sdk.testing.TestPipeline;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 /**
  * Launch-time validation tests for the spanner source tables mode. The tables.query content
  * checks run before any Spanner connection is opened, so no emulator is required here;
@@ -129,6 +131,16 @@ public class SpannerSourceTest {
     public void testDifferentModesThrow() throws Exception {
         final String message = assemblyError(changeStreamConfigJson(MODE_CDC, "\"mode\": \"view\",", ""));
         Assertions.assertTrue(message.contains("two different modes"), "unexpected message: " + message);
+    }
+
+    /** The metadata instance and database must not default to those of the source in another project. */
+    @Test
+    public void testMetadataProjectRequiresInstanceAndDatabase() throws Exception {
+        final String project = "\"changeStreamName\": \"CS\", \"metadataProjectId\": \"fake-metadata-project\"";
+        for(final String fields : List.of("", ", \"metadataInstance\": \"i\"", ", \"metadataDatabase\": \"d\"")) {
+            final String message = assemblyError(changeStreamConfigJson("", MODE_CDC, project + fields));
+            Assertions.assertTrue(message.contains("requires 'metadataInstance' and 'metadataDatabase'"), "unexpected message: " + message);
+        }
     }
 
     @Test

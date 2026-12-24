@@ -17,7 +17,10 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     <!-- The prism image bundles the prism release of this version: bump prism.zip.sha256 (prism profile) with it. -->
-    <beam.version>2.78.0</beam.version>
+    <beam.version>2.79.0</beam.version>
+    <!-- Must match the OpenTelemetry version of the Beam release (opentelemetry-api in the
+         beam-sdks-java-core pom): re-check on a beam.version bump. See dependencyManagement. -->
+    <opentelemetry.version>1.67.0</opentelemetry.version>
 
     <snakeyaml-engine.version>3.2</snakeyaml-engine.version>
     <!-- pins the transitive SnakeYAML (Beam expansion-service, kafka schema-registry-client, jackson-dataformat-yaml); our code uses snakeyaml-engine -->
@@ -196,14 +199,6 @@
                  connect timeouts (about 7s per assembled pipeline, most of the suite's run time). -->
             <AWS_EC2_METADATA_DISABLED>true</AWS_EC2_METADATA_DISABLED>
           </environmentVariables>
-          <excludes>
-            <!-- surefire's default exclude (nested classes), kept because excludes replaces it -->
-            <exclude>**/*$*</exclude>
-            <!-- Hangs intermittently in the full suite (DirectRunner waitUntilFinish never returns
-                 while every worker is idle; 2 of 5 runs). Excluded until the cause is known;
-                 run it explicitly with -Dtest=ScreenTransformTest. -->
-            <exclude>**/ScreenTransformTest.java</exclude>
-          </excludes>
           <properties>
             <!-- JUnit 5 parallel execution (equivalent of the former JUnit4 parallel=all/threadCount=4) -->
             <configurationParameters>
@@ -506,7 +501,7 @@
              update it together with beam.version (curl -sL <prism.zip.url> | sha256sum). -->
         <prism.binary>apache_beam-v${beam.version}-prism-linux-amd64</prism.binary>
         <prism.zip.url>https://github.com/apache/beam/releases/download/v${beam.version}/${prism.binary}.zip</prism.zip.url>
-        <prism.zip.sha256>b7973c2d2d3f96c7ddcc8c8eb236ddc5d6269c3674747345f894c9e43eaeecb0</prism.zip.sha256>
+        <prism.zip.sha256>490825d0fa9ff15d70d49488a74dc661ab1fc377c6278f3521fbc5e884f90dfd</prism.zip.sha256>
         <prism.home>/opt/prism</prism.home>
         <!-- unpacked per Beam version so that an incremental build after a version bump does not ship two binaries -->
         <prism.unpack.directory>${project.build.directory}/prism/${beam.version}</prism.unpack.directory>
@@ -682,7 +677,7 @@
       </dependency>
       <!-- Since Beam 2.78 the Dataflow runner brings opentelemetry-exporter-otlp, whose okhttp sender pulls
            okhttp-jvm 5.x. That jar holds the same okhttp3.* classes as okhttp 4.12.0 (google-genai, the
-           server's agent) and needs okio 3.16+ (okio.Socket) while okio resolves to 3.6.0: whichever jar
+           server's agent) and needs okio 3.16+ (okio.Socket) while okio resolves to 3.9.1: whichever jar
            the class loader picks first, one of the two callers breaks. Keep the single okhttp 4.x — the
            sender only uses API that 4.12.0 has. Re-check on a beam.version / langchain4j bump. -->
       <dependency>
@@ -695,6 +690,16 @@
             <artifactId>okhttp-jvm</artifactId>
           </exclusion>
         </exclusions>
+      </dependency>
+      <!-- Keeps the OpenTelemetry modules at one version. alloydb-jdbc-connector declares older sdk-common /
+           sdk-metrics directly, which win over those of Beam: such a mix fails only at run time, as soon as
+           a Spanner client is created (NoClassDefFoundError: io/opentelemetry/api/internal/ConfigUtil). -->
+      <dependency>
+        <groupId>io.opentelemetry</groupId>
+        <artifactId>opentelemetry-bom</artifactId>
+        <version>${opentelemetry.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
       </dependency>
       <dependency>
         <groupId>org.apache.beam</groupId>

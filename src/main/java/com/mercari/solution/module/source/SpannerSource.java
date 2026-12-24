@@ -186,6 +186,7 @@ public class SpannerSource extends Source {
             private static final String DEFAULT_SLICE_DURATION = "1h";
 
             private String changeStreamName;
+            private String metadataProjectId;
             private String metadataInstance;
             private String metadataDatabase;
             private String metadataTable;
@@ -210,6 +211,10 @@ public class SpannerSource extends Source {
                     if(exclusiveEndAt != null || sliceDuration != null) {
                         errorMessages.add(prefix + " supports 'exclusiveEndAt' and 'sliceDuration' only with 'bounded: true'");
                     }
+                    // the defaults name an instance and a database of the source project
+                    if(metadataProjectId != null && (metadataInstance == null || metadataDatabase == null)) {
+                        errorMessages.add(prefix + " requires 'metadataInstance' and 'metadataDatabase' with 'metadataProjectId'");
+                    }
                     return errorMessages;
                 }
                 if(inclusiveStartAt == null) {
@@ -218,7 +223,7 @@ public class SpannerSource extends Source {
                 if(inclusiveEndAt != null && exclusiveEndAt != null) {
                     errorMessages.add(prefix + " must not set both 'inclusiveEndAt' and 'exclusiveEndAt'");
                 }
-                if(metadataInstance != null || metadataDatabase != null || metadataTable != null) {
+                if(metadataProjectId != null || metadataInstance != null || metadataDatabase != null || metadataTable != null) {
                     LOG.warn("{} ignores the metadata parameters: the bounded read needs no metadata table", prefix);
                 }
                 if(errorMessages.isEmpty()) {
@@ -1003,6 +1008,7 @@ public class SpannerSource extends Source {
         SpannerIO.ReadChangeStream readChangeStream = SpannerIO.readChangeStream()
                 .withSpannerConfig(spannerConfig)
                 .withChangeStreamName(parameters.changeStream.changeStreamName)
+                .withMetadataProjectId(parameters.changeStream.metadataProjectId)
                 .withMetadataInstance(parameters.changeStream.metadataInstance)
                 .withMetadataDatabase(parameters.changeStream.metadataDatabase)
                 .withRpcPriority(parameters.priority);

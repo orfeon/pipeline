@@ -7,6 +7,11 @@ import org.apache.beam.sdk.coders.CoderRegistry;
 import org.apache.beam.sdk.coders.DoubleCoder;
 import org.apache.beam.sdk.coders.VarIntCoder;
 import org.apache.beam.sdk.transforms.Combine;
+import org.apache.beam.sdk.transforms.Create;
+import org.apache.beam.sdk.transforms.Flatten;
+import org.apache.beam.sdk.transforms.PTransform;
+import org.apache.beam.sdk.values.PCollection;
+import org.apache.beam.sdk.values.PCollectionList;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -106,6 +111,23 @@ public final class VectorAccumulator implements Serializable {
         @Override
         public Coder<VectorAccumulator> getDefaultOutputCoder(final CoderRegistry registry, final Coder<VectorAccumulator> inputCoder) {
             return CODER;
+        }
+    }
+
+    /**
+     * {@code Combine.globally(new Fn())} for a pass that reads a side input: exactly one element, the empty vector when
+     * the pass emitted nothing. It does not leave that to the default of the Combine, which waits for the Combine's
+     * output to turn out empty: behind a step that waited for a side input itself, the DirectRunner may never run it, and
+     * the pipeline then never ends (screen engine doc §6). An empty vector among the inputs, which adds nothing, does it.
+     */
+    public static class SumPass extends PTransform<PCollection<VectorAccumulator>, PCollection<VectorAccumulator>> {
+        @Override
+        public PCollection<VectorAccumulator> expand(final PCollection<VectorAccumulator> input) {
+            final PCollection<VectorAccumulator> seed = input.getPipeline()
+                    .apply("Seed", Create.of(new VectorAccumulator()).withCoder(CODER));
+            return PCollectionList.of(input).and(seed)
+                    .apply("Flatten", Flatten.pCollections())
+                    .apply("Combine", Combine.globally(new Fn()).withoutDefaults());
         }
     }
 }

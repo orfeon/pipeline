@@ -522,17 +522,8 @@ public class SelectTransform extends Transform {
             }
         }
 
-
-        @OnWindowExpiration
-        public void onWindowExpiration(
-                final OutputReceiver<MElement> receiver,
-                final @StateId(STATE_ID_BUFFER) OrderedListState<MElement> bufferState,
-                final @StateId(STATE_ID_MAX_COUNT_TIME) ValueState<Instant> maxCountState) {
-
-            LOG.info("onWindowExpiration");
-
-            //flush(receiver, bufferState, bufferSizeState);
-        }
+        // No @OnWindowExpiration here: together with @RequiresTimeSortedInput it makes a Flink batch job fail at its
+        // end ("There are still watermark holds left"), as Flink ignores the timer that the runner sets for it.
 
     }
 

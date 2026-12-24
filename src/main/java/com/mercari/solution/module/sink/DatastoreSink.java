@@ -28,6 +28,7 @@ public class DatastoreSink extends Sink {
     private static class Parameters implements Serializable {
 
         private String projectId;
+        private String databaseId;
         private String kind;
         private List<String> keyFields;
         private String keyTemplate;
@@ -94,6 +95,9 @@ public class DatastoreSink extends Sink {
                     .v1()
                     .deleteEntity()
                     .withProjectId(projectId);
+            if(parameters.databaseId != null) {
+                delete = delete.withDatabaseId(parameters.databaseId);
+            }
             if(!parameters.enableRampupThrottling) {
                 // as in write mode: Beam throttles the ramp-up unless told not to
                 delete = delete.withRampupThrottlingDisabled();
@@ -115,6 +119,9 @@ public class DatastoreSink extends Sink {
                 write = DatastoreIO.v1().write()
                         .withRampupThrottlingDisabled()
                         .withProjectId(projectId);
+            }
+            if(parameters.databaseId != null) {
+                write = write.withDatabaseId(parameters.databaseId);
             }
             if(parameters.emulatorHost != null) {
                 write = write.withLocalhost(parameters.emulatorHost);

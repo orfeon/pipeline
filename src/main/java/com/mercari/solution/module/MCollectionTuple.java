@@ -1,12 +1,12 @@
 package com.mercari.solution.module;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableMap;
 import com.google.gson.JsonObject;
 import com.mercari.solution.util.coder.ElementCoder;
 import org.apache.beam.sdk.Pipeline;
 import org.apache.beam.sdk.transforms.*;
 import org.apache.beam.sdk.values.*;
-import org.apache.beam.vendor.guava.v32_1_2_jre.com.google.common.collect.ImmutableMap;
 
 import java.util.*;
 import java.util.stream.Collectors;

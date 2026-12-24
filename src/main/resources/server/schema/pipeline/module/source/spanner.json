@@ -138,6 +138,11 @@
                     "type": "string",
                     "title": "Change Stream Name"
                   },
+                  "metadataProjectId": {
+                    "type": "string",
+                    "title": "Metadata Project ID",
+                    "description": "Project of the metadata table. Requires Metadata Instance and Metadata Database"
+                  },
                   "metadataInstance": {
                     "type": "string",
                     "title": "Metadata Instance"

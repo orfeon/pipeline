@@ -59,6 +59,16 @@ production streaming job. On Amazon Managed Service for Apache Flink, checkpoint
 | operatorChaining           | Boolean | Chain operators into the same task (default true). Disable to see each step separately in the Flink UI.                                                            |
 | shutdownSourcesAfterIdleMs | Long    | Shut down sources idle for this many milliseconds; once all sources are shut down the job finishes. Checkpointing stops working after a source has shut down.     |
 | disableMetrics             | Boolean | Disable reporting Beam metrics to Flink (default false).                                                                                                           |
+| sourceStaticSplitThresholdMb | Long  | How the splits of bounded sources are assigned to the source readers. Not set (default): batch pipelines assign them up front (round-robin, after re-splitting the source evenly), streaming pipelines hand them out as readers become free. `0`: always as readers become free, as batch pipelines did before Beam 2.79; try it when some readers of a batch job run much longer than the others. Positive: up front only for sources estimated below this many MiB per reader. Negative: always up front. |
+
+These are for batch pipelines only and have no effect on streaming ones. All are on by default (since Beam 2.79); set one
+to `false` to go back to the earlier way of execution.
+
+| parameter                | type    | description                                                                                                                                                        |
+|--------------------------|---------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| lazyBatchGroupingInputs  | Boolean | Leave the values of records sent to a grouping or an aggregation encoded until they are read (default true).                                                       |
+| lengthPrefixBatchRecords | Boolean | Prefix the records Flink exchanges or sorts with their length, so that it copies them, as when it spills to disk, without decoding and encoding them (default true). |
+| sortedBatchCombine       | Boolean | Run the last step of a grouping or an aggregation in the global window on input sorted by key, without keyed state and timers (default true).                       |
 
 #### Example
 

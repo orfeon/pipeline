@@ -521,6 +521,22 @@
         "disableMetrics": {
           "type": "boolean",
           "description": "Disable reporting Beam metrics to Flink (default false)"
+        },
+        "sourceStaticSplitThresholdMb": {
+          "type": "integer",
+          "description": "Split assignment of bounded sources. Unset: up front in batch, as readers become free in streaming. 0: always as readers become free. Positive: up front below this many MiB per reader. Negative: always up front"
+        },
+        "lazyBatchGroupingInputs": {
+          "type": "boolean",
+          "description": "Batch only: leave grouped values encoded until they are read (default true)"
+        },
+        "lengthPrefixBatchRecords": {
+          "type": "boolean",
+          "description": "Batch only: prefix exchanged records with their length, so that sorting copies them without decoding (default true)"
+        },
+        "sortedBatchCombine": {
+          "type": "boolean",
+          "description": "Batch only: run the last step of a global-window grouping on sorted input, without keyed state (default true)"
         }
       }
     },
@@ -539,7 +555,7 @@
         },
         "storageLevel": {
           "type": "string",
-          "description": "Storage level for cached RDDs (default MEMORY_ONLY)"
+          "description": "Storage level for cached data (default MEMORY_ONLY, with SparkStructuredStreamingRunner MEMORY_AND_DISK)"
         },
         "enableSparkMetricSinks": {
           "type": "boolean",
@@ -563,7 +579,7 @@
         },
         "maxRecordsPerBatch": {
           "type": "integer",
-          "description": "Maximum records per batch for bounded reads"
+          "description": "Maximum records a micro-batch reads from a streaming source (default no limit)"
         },
         "minReadTimeMillis": {
           "type": "integer",
