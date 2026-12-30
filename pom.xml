@@ -396,8 +396,10 @@
         <jib.image>jetty:${jetty.version}-jdk21</jib.image>
         <jib.appRoot>/var/lib/jetty/webapps/ROOT</jib.appRoot>
         <!-- mvn jetty:run listens on loopback only: the local server has no authentication and runs pipelines with
-             the developer's credentials. Override with -Djetty.http.host=0.0.0.0 to expose it deliberately. -->
+             the developer's credentials. Override with -Djetty.http.host=0.0.0.0 to expose it deliberately.
+             The port has to be named too: a connector configured without one listens on a random port. -->
         <jetty.http.host>127.0.0.1</jetty.http.host>
+        <jetty.http.port>8080</jetty.http.port>
       </properties>
       <dependencies>
         <dependency>
@@ -485,6 +487,7 @@
             <configuration>
               <httpConnector>
                 <host>${jetty.http.host}</host>
+                <port>${jetty.http.port}</port>
               </httpConnector>
               <webApp>
                 <resourceBases>
