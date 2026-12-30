@@ -81,8 +81,11 @@
     <jamm.version>0.4.0</jamm.version>
 
     <jetty.version>12.1.15</jetty.version>
-    <mcp.version>2.2.0</mcp.version>
-    <langchain4j.version>1.22.0</langchain4j.version>
+    <mcp.version>2.2.1</mcp.version>
+    <langchain4j.version>1.25.1</langchain4j.version>
+    <!-- The LangChain4j modules still published as beta (google-genai, test): released together with
+         langchain4j.version, but the beta number is their own. -->
+    <langchain4j-beta.version>1.25.1-beta35</langchain4j-beta.version>
 
     <packaging>jar</packaging>
     <jib.entrypoint>INHERIT</jib.entrypoint>
@@ -1142,7 +1145,7 @@
     <dependency>
       <groupId>dev.langchain4j</groupId>
       <artifactId>langchain4j-google-genai</artifactId>
-      <version>${langchain4j.version}-beta32</version>
+      <version>${langchain4j-beta.version}</version>
     </dependency>
 
   </dependencies>
