@@ -1,5 +1,6 @@
 package com.mercari.solution.module.source;
 
+import com.google.gson.Gson;
 import com.mercari.solution.MPipeline;
 import com.mercari.solution.config.Config;
 import com.mercari.solution.module.IllegalModuleException;
@@ -9,6 +10,8 @@ import org.apache.beam.sdk.testing.TestPipeline;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -302,6 +305,33 @@ public class PubSubSourceTest {
         final MCollection output = outputs.get("pubsubinput");
         Assertions.assertTrue(output.getSchema().hasField("stringField"));
         Assertions.assertTrue(output.getSchema().hasField("longField"));
+    }
+
+    /**
+     * seek takes a time or a snapshot, so its defaults must not need a time. (Not a whole config: the
+     * subscription is moved while the pipeline is assembled.)
+     */
+    @Test
+    public void testSeekDefaults() {
+        final Gson gson = new Gson();
+
+        final String snapshot = "{\"snapshot\":\"projects/myproject/snapshots/mysnapshot\"}";
+        final PubSubSource.SeekParameters bySnapshot = gson.fromJson(snapshot, PubSubSource.SeekParameters.class);
+        Assertions.assertEquals(List.of(), bySnapshot.validate());
+        bySnapshot.setDefaults();
+        Assertions.assertEquals(snapshot, gson.toJson(bySnapshot));
+
+        final String time = "{\"time\":\"2024-01-01T00:00:00Z\"}";
+        final PubSubSource.SeekParameters byTime = gson.fromJson(time, PubSubSource.SeekParameters.class);
+        Assertions.assertEquals(List.of(), byTime.validate());
+        byTime.setDefaults();
+        Assertions.assertEquals(time, gson.toJson(byTime));
+
+        final PubSubSource.SeekParameters now = gson.fromJson(
+                "{\"time\":\"current_timestamp\"}", PubSubSource.SeekParameters.class);
+        now.setDefaults();
+        Assertions.assertDoesNotThrow(
+                () -> Instant.parse(gson.toJsonTree(now).getAsJsonObject().get("time").getAsString()));
     }
 
 }

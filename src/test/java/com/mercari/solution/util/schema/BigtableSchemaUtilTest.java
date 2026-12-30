@@ -14,11 +14,15 @@ import com.google.cloud.bigtable.data.v2.models.Range;
 import com.google.cloud.bigtable.data.v2.models.RowCell;
 import com.google.cloud.bigtable.data.v2.models.SetCell;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 import com.google.protobuf.ByteString;
+import com.mercari.solution.module.DataType;
 import com.mercari.solution.module.MElement;
 import com.mercari.solution.module.Schema;
 import com.mercari.solution.util.DateTimeUtil;
+import com.mercari.solution.util.schema.converter.AvroToJsonConverter;
+import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.util.Utf8;
 import org.apache.beam.sdk.values.KV;
 import org.apache.hadoop.hbase.util.Bytes;
@@ -736,6 +740,11 @@ public class BigtableSchemaUtilTest {
         Assertions.assertEquals(42L, values.get("longField"));
     }
 
+    private static ByteBuffer bytes(final String text) {
+        return ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** One record for each entry of the mutation, with the fields of the schema that the source declares. */
     @Test
     public void testConvertChangeStreamMutation() {
         final java.time.Instant commitTime = java.time.Instant.parse("2024-01-01T00:00:00.123456Z");
@@ -745,36 +754,120 @@ public class BigtableSchemaUtilTest {
                 "token1", lowWatermark,
                 "cf", ByteString.copyFromUtf8("q"), 1000L, ByteString.copyFromUtf8("v"),
                 "cfDel",
-                "cfCells", ByteString.copyFromUtf8("qc"), 0L, 2000L);
+                "cfCells", ByteString.copyFromUtf8("qc"), 500L, 2000L);
 
         final org.joda.time.Instant timestamp = org.joda.time.Instant.parse("2024-01-01T00:00:00Z");
-        final MElement element = BigtableSchemaUtil.convert(mutation, timestamp);
+        final List<MElement> elements = BigtableSchemaUtil.convert(mutation, "myinstance", "mytable", timestamp);
 
-        Assertions.assertEquals(ByteBuffer.wrap("rk".getBytes(StandardCharsets.UTF_8)), element.getPrimitiveValue("rowKey"));
-        Assertions.assertEquals(1704067200123456L, element.getPrimitiveValue("commitTimestamp"));
-        Assertions.assertEquals(7, element.getPrimitiveValue("tieBreaker"));
-        Assertions.assertEquals("cluster1", element.getPrimitiveValue("sourceCluster"));
-        Assertions.assertEquals(1704067201000000L, element.getPrimitiveValue("estimatedLowWatermarkTime"));
+        Assertions.assertEquals(3, elements.size());
+        for(final MElement element : elements) {
+            Assertions.assertEquals(timestamp.getMillis(), element.getEpochMillis());
+            Assertions.assertEquals(bytes("rk"), element.getPrimitiveValue("rowKey"));
+            Assertions.assertEquals(false, element.getPrimitiveValue("isGC"));
+            Assertions.assertEquals(7, element.getPrimitiveValue("tieBreaker"));
+            Assertions.assertEquals(1704067200123456L, element.getPrimitiveValue("commitTimestamp"));
+            Assertions.assertEquals("myinstance", element.getPrimitiveValue("sourceInstance"));
+            Assertions.assertEquals("cluster1", element.getPrimitiveValue("sourceCluster"));
+            Assertions.assertEquals("mytable", element.getPrimitiveValue("sourceTable"));
+        }
 
-        @SuppressWarnings("unchecked")
-        final List<Map<String, Object>> entries = (List<Map<String, Object>>) element.getPrimitiveValue("entries");
-        Assertions.assertEquals(3, entries.size());
+        final MElement setCell = elements.get(0);
+        Assertions.assertEquals(BigtableSchemaUtil.ModType.SET_CELL.getId(), setCell.getPrimitiveValue("modType"));
+        Assertions.assertEquals("cf", setCell.getPrimitiveValue("columnFamily"));
+        Assertions.assertEquals(bytes("q"), setCell.getPrimitiveValue("column"));
+        Assertions.assertEquals(1000L, setCell.getPrimitiveValue("timestamp"));
+        Assertions.assertNull(setCell.getPrimitiveValue("timestampFrom"));
+        Assertions.assertNull(setCell.getPrimitiveValue("timestampTo"));
+        Assertions.assertEquals(bytes("v"), setCell.getPrimitiveValue("value"));
 
-        final Map<String, Object> setCellEntry = entries.get(0);
-        Assertions.assertEquals("cf", setCellEntry.get("familyName"));
-        Assertions.assertEquals(ByteBuffer.wrap("q".getBytes(StandardCharsets.UTF_8)), setCellEntry.get("qualifier"));
-        Assertions.assertEquals(ByteBuffer.wrap("v".getBytes(StandardCharsets.UTF_8)), setCellEntry.get("value"));
-        Assertions.assertEquals(1000L, setCellEntry.get("timestamp"));
-        Assertions.assertEquals(BigtableSchemaUtil.ModType.SET_CELL.getId(), setCellEntry.get("modType"));
+        final MElement deleteFamily = elements.get(1);
+        Assertions.assertEquals(BigtableSchemaUtil.ModType.DELETE_FAMILY.getId(), deleteFamily.getPrimitiveValue("modType"));
+        Assertions.assertEquals("cfDel", deleteFamily.getPrimitiveValue("columnFamily"));
+        for(final String field : List.of("column", "timestamp", "timestampFrom", "timestampTo", "value")) {
+            Assertions.assertNull(deleteFamily.getPrimitiveValue(field), field);
+        }
 
-        final Map<String, Object> deleteFamilyEntry = entries.get(1);
-        Assertions.assertEquals("cfDel", deleteFamilyEntry.get("familyName"));
-        Assertions.assertEquals(BigtableSchemaUtil.ModType.DELETE_FAMILY.getId(), deleteFamilyEntry.get("modType"));
+        final MElement deleteCells = elements.get(2);
+        Assertions.assertEquals(BigtableSchemaUtil.ModType.DELETE_CELLS.getId(), deleteCells.getPrimitiveValue("modType"));
+        Assertions.assertEquals("cfCells", deleteCells.getPrimitiveValue("columnFamily"));
+        Assertions.assertEquals(bytes("qc"), deleteCells.getPrimitiveValue("column"));
+        Assertions.assertNull(deleteCells.getPrimitiveValue("timestamp"));
+        Assertions.assertEquals(500L, deleteCells.getPrimitiveValue("timestampFrom"));
+        Assertions.assertEquals(2000L, deleteCells.getPrimitiveValue("timestampTo"));
+        Assertions.assertNull(deleteCells.getPrimitiveValue("value"));
+    }
 
-        final Map<String, Object> deleteCellsEntry = entries.get(2);
-        Assertions.assertEquals("cfCells", deleteCellsEntry.get("familyName"));
-        Assertions.assertEquals(ByteBuffer.wrap("qc".getBytes(StandardCharsets.UTF_8)), deleteCellsEntry.get("qualifier"));
-        Assertions.assertEquals(BigtableSchemaUtil.ModType.DELETE_CELLS.getId(), deleteCellsEntry.get("modType"));
+    /** A garbage collection has no source cluster, and 0 as the end of a range means that it has none. */
+    @Test
+    public void testConvertChangeStreamGarbageCollection() {
+        final ChangeStreamMutation mutation = ChangeStreamMutationFactory.createGcMutation(
+                ByteString.copyFromUtf8("rk"), java.time.Instant.parse("2024-01-01T00:00:00Z"), 0,
+                "cf", ByteString.copyFromUtf8("q"), 0L, 0L);
+
+        final List<MElement> elements = BigtableSchemaUtil.convert(
+                mutation, "myinstance", "mytable", org.joda.time.Instant.EPOCH);
+
+        Assertions.assertEquals(1, elements.size());
+        Assertions.assertEquals(true, elements.getFirst().getPrimitiveValue("isGC"));
+        Assertions.assertEquals("", elements.getFirst().getPrimitiveValue("sourceCluster"));
+        Assertions.assertEquals(0L, elements.getFirst().getPrimitiveValue("timestampFrom"));
+        Assertions.assertNull(elements.getFirst().getPrimitiveValue("timestampTo"));
+    }
+
+    /** Writes to aggregate cells are neither lost nor taken for a new value of the cell. */
+    @Test
+    public void testConvertChangeStreamAggregateCells() {
+        final ChangeStreamMutation mutation = ChangeStreamMutationFactory.createAggregateMutation(
+                ByteString.copyFromUtf8("rk"), "cluster1", java.time.Instant.parse("2024-01-01T00:00:00Z"), 0,
+                "cfSum", ByteString.copyFromUtf8("q"), 3000L);
+
+        final List<MElement> elements = BigtableSchemaUtil.convert(
+                mutation, "myinstance", "mytable", org.joda.time.Instant.EPOCH);
+
+        Assertions.assertEquals(2, elements.size());
+        for(final MElement element : elements) {
+            Assertions.assertEquals(BigtableSchemaUtil.ModType.UNKNOWN.getId(), element.getPrimitiveValue("modType"));
+            Assertions.assertEquals("cfSum", element.getPrimitiveValue("columnFamily"));
+            Assertions.assertEquals(bytes("q"), element.getPrimitiveValue("column"));
+            Assertions.assertEquals(3000L, element.getPrimitiveValue("timestamp"));
+            Assertions.assertNull(element.getPrimitiveValue("value"));
+        }
+    }
+
+    /**
+     * Within a stage the next step gets the record as it is, without a coder in between: its bytes have to be
+     * readable for the converters of the sinks.
+     */
+    @Test
+    public void testConvertChangeStreamMutationToJson() {
+        final ChangeStreamMutation mutation = ChangeStreamMutationFactory.createUserMutation(
+                ByteString.copyFromUtf8("rk"), "cluster1", java.time.Instant.parse("2024-01-01T00:00:00Z"), 7,
+                "token1", java.time.Instant.parse("2024-01-01T00:00:01Z"),
+                "cf", ByteString.copyFromUtf8("q"), 1000L, ByteString.copyFromUtf8("v"),
+                "cfDel",
+                "cfCells", ByteString.copyFromUtf8("qc"), 0L, 2000L);
+        final Schema schema = BigtableSchemaUtil.createChangeRecordMutationSchema();
+
+        final List<JsonObject> records = BigtableSchemaUtil
+                .convert(mutation, "myinstance", "mytable", org.joda.time.Instant.EPOCH)
+                .stream()
+                .map(element -> element.convert(schema, DataType.AVRO))
+                .map(element -> AvroToJsonConverter.convertObject((GenericRecord) element.getValue()))
+                .toList();
+
+        Assertions.assertEquals(
+                List.of("SET_CELL", "DELETE_FAMILY", "DELETE_CELLS"),
+                records.stream().map(record -> record.get("modType").getAsString()).toList());
+        for(final JsonObject record : records) {
+            Assertions.assertEquals(schema.getFields().size(), record.size(), record.toString());
+            Assertions.assertEquals(base64("rk"), record.get("rowKey").getAsString());
+        }
+        Assertions.assertEquals(base64("q"), records.getFirst().get("column").getAsString());
+        Assertions.assertEquals(base64("v"), records.getFirst().get("value").getAsString());
+    }
+
+    private static String base64(final String text) {
+        return Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
     }
 
     @Test

@@ -158,12 +158,12 @@ public class PubSubSource extends Source {
 
     }
 
-    private static class SeekParameters implements Serializable {
+    static class SeekParameters implements Serializable {
 
         private String time;
         private String snapshot;
 
-        private List<String> validate() {
+        List<String> validate() {
             final List<String> errorMessages = new ArrayList<>();
             if(time == null && snapshot == null) {
                 errorMessages.add("parameters.seek requires time or snapshot");
@@ -175,8 +175,8 @@ public class PubSubSource extends Source {
             return errorMessages;
         }
 
-        private void setDefaults() {
-            if(time.equals("current_timestamp")) {
+        void setDefaults() {
+            if("current_timestamp".equals(time)) {
                 this.time = Instant.now().toString();
             }
         }
