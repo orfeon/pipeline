@@ -184,7 +184,7 @@ One element is output for each cell that was written, and for each column or col
 | timestampTo     | Long    | `DELETE_CELLS` only: cells before this timestamp were deleted (epoch microseconds). Null if the range has no end.                    |
 | value           | Bytes   | `SET_CELL` only: the value that was written.                                                                                         |
 
-The event time of all elements is `1970-01-01T00:00:00Z`, as Beam does not set it for change streams. Use `commitTimestamp` for the time of a change.
+The event time of an element is the time of the change (`commitTimestamp`); `timestampAttribute` is not used. Bigtable estimates up to which time the stream has been read completely, so a change can arrive late in rare cases. Windows drop late changes unless `allowedLateness` is set in their [strategy](../common/strategy.md).
 
 ## Examples
 

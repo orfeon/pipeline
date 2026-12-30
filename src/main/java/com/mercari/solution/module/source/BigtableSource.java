@@ -543,37 +543,31 @@ public class BigtableSource extends Source {
         @ProcessElement
         public void processElement(ProcessContext c) {
             final KV<ByteString, ChangeStreamMutation> kv = c.element();
-            if(kv == null) {
+            if(kv == null || kv.getKey() == null || kv.getValue() == null) {
                 return;
             }
 
+            final ChangeStreamMutation mutation = kv.getValue();
+            // Beam reads every change with the event time 0, but moves the watermark with the stream: without the
+            // time of the change, each window behind this source would drop the changes as late data.
+            final Instant timestamp = DateTimeUtil.toJodaInstant(mutation.getCommitTime());
+
             final List<MElement> outputs;
             try {
-                final ByteString rowKey = kv.getKey();
-                final ChangeStreamMutation mutation = kv.getValue();
-                if (rowKey == null || mutation == null) {
-                    return;
-                }
-
                 outputs = BigtableSchemaUtil
-                        .convert(mutation, instanceId, tableId, c.timestamp())
+                        .convert(mutation, instanceId, tableId, timestamp)
                         .stream()
                         .map(output -> output.convert(outputSchema, DataType.AVRO))
                         .toList();
             } catch (final Throwable e) {
-                final Map<String, Object> values = new HashMap<>();
-                if(kv.getKey() != null) {
-                    values.put("rowKey", kv.getKey().toStringUtf8());
-                } else {
-                    values.put("rowKey", "");
-                }
+                final Map<String, Object> values = Map.of("rowKey", kv.getKey().toStringUtf8());
                 final BadRecord badRecord = processError("Failed to convert from bigtable change record to element", values, e, failFast);
-                c.output(failureTag, badRecord);
+                c.outputWithTimestamp(failureTag, badRecord, timestamp);
                 return;
             }
 
             // only when all of them are converted: a mutation is either output as a whole or a failure
-            outputs.forEach(c::output);
+            outputs.forEach(output -> c.outputWithTimestamp(output, timestamp));
         }
     }
 

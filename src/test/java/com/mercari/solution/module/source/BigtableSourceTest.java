@@ -18,9 +18,19 @@ import org.apache.beam.sdk.io.gcp.bigtable.BigtableIO;
 import org.apache.beam.sdk.io.gcp.bigtable.ReadChangeStreamSettings;
 import org.apache.beam.sdk.testing.PAssert;
 import org.apache.beam.sdk.testing.TestPipeline;
+import org.apache.beam.sdk.testing.TestStream;
+import org.apache.beam.sdk.transforms.Combine;
+import org.apache.beam.sdk.transforms.Count;
 import org.apache.beam.sdk.transforms.Create;
+import org.apache.beam.sdk.transforms.PTransform;
+import org.apache.beam.sdk.transforms.errorhandling.ErrorHandler;
+import org.apache.beam.sdk.transforms.windowing.FixedWindows;
+import org.apache.beam.sdk.transforms.windowing.IntervalWindow;
+import org.apache.beam.sdk.transforms.windowing.Window;
 import org.apache.beam.sdk.values.KV;
 import org.apache.beam.sdk.values.PCollection;
+import org.apache.beam.sdk.values.TimestampedValue;
+import org.joda.time.Duration;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -51,6 +61,28 @@ public class BigtableSourceTest {
         parameters.setDefaults();
         return parameters;
     }
+
+    private static BigtableSource source(final TestPipeline pipeline, final MErrorHandler errorHandler) throws Exception {
+        final Config config = Config.load("""
+                {
+                  "sources": [
+                    { "name": "changes", "module": "bigtable", "mode": "changeDataCapture", "failFast": false, "parameters": %s }
+                  ]
+                }
+                """.formatted(PARAMETERS.formatted("", "")));
+        return (BigtableSource) Source.create(
+                config.getSources().getFirst(), pipeline.getOptions(), List.of(), errorHandler);
+    }
+
+    private static final ChangeStreamMutation MUTATION = ChangeStreamMutationFactory.createUserMutation(
+            ByteString.copyFromUtf8("rk"), "cluster1", Instant.parse("2024-01-01T00:00:30Z"), 7,
+            "token1", Instant.parse("2024-01-01T00:00:30Z"),
+            "cf", ByteString.copyFromUtf8("q"), 1000L, ByteString.copyFromUtf8("v"),
+            "cfDel",
+            "cfCells", ByteString.copyFromUtf8("qc"), 0L, 2000L);
+
+    private static final KvCoder<ByteString, ChangeStreamMutation> MUTATION_CODER = KvCoder
+            .of(ByteStringCoder.of(), SerializableCoder.of(ChangeStreamMutation.class));
 
     /**
      * The app profile and the settings of the metadata table are optional. Beam's own metadata table has to be used
@@ -87,28 +119,12 @@ public class BigtableSourceTest {
     @Test
     public void testChangeStreamOutput() throws Exception {
         final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
-        final Config config = Config.load("""
-                {
-                  "sources": [
-                    { "name": "changes", "module": "bigtable", "mode": "changeDataCapture", "parameters": %s }
-                  ]
-                }
-                """.formatted(PARAMETERS.formatted("", "")));
-        final BigtableSource source = (BigtableSource) Source.create(
-                config.getSources().getFirst(), pipeline.getOptions(), List.of(), MErrorHandler.empty());
+        final PCollection<KV<ByteString, ChangeStreamMutation>> mutations = pipeline.apply(Create
+                .of(KV.of(MUTATION.getRowKey(), MUTATION))
+                .withCoder(MUTATION_CODER));
 
-        final ChangeStreamMutation mutation = ChangeStreamMutationFactory.createUserMutation(
-                ByteString.copyFromUtf8("rk"), "cluster1", Instant.parse("2024-01-01T00:00:00Z"), 7,
-                "token1", Instant.parse("2024-01-01T00:00:01Z"),
-                "cf", ByteString.copyFromUtf8("q"), 1000L, ByteString.copyFromUtf8("v"),
-                "cfDel",
-                "cfCells", ByteString.copyFromUtf8("qc"), 0L, 2000L);
-        final PCollection<KV<ByteString, ChangeStreamMutation>> mutations = pipeline
-                .apply(Create
-                        .of(KV.of(mutation.getRowKey(), mutation))
-                        .withCoder(KvCoder.of(ByteStringCoder.of(), SerializableCoder.of(ChangeStreamMutation.class))));
-
-        final MCollectionTuple outputs = source.convertChangeStream(mutations, parameters("", ""), MErrorHandler.empty());
+        final MCollectionTuple outputs = source(pipeline, MErrorHandler.empty())
+                .convertChangeStream(mutations, parameters("", ""), MErrorHandler.empty());
 
         final Schema schema = outputs.getSingleSchema();
         Assertions.assertEquals(DataType.AVRO, schema.getType());
@@ -121,12 +137,61 @@ public class BigtableSourceTest {
             for(final MElement element : elements) {
                 Assertions.assertEquals("mytable", element.getAsString("sourceTable"));
                 Assertions.assertEquals("myinstance", element.getAsString("sourceInstance"));
+                Assertions.assertEquals(MUTATION.getCommitTime().toEpochMilli(), element.getEpochMillis());
                 changes.add(element.getAsString("columnFamily") + " " + element.getAsString("modType"));
             }
             Assertions.assertEquals(List.of("cf SET_CELL", "cfCells DELETE_CELLS", "cfDel DELETE_FAMILY"), List.copyOf(changes));
             return null;
         });
         pipeline.run();
+    }
+
+    /**
+     * Beam reads every change with the event time 0 while the watermark follows the stream. The changes have to
+     * be in the window of their commit time, and not be dropped as late data. The same is true for the failure
+     * of a mutation that can not be converted, of which no change may be output.
+     */
+    @Test
+    public void testChangeStreamEventTime() throws Exception {
+        final TestPipeline pipeline = TestPipeline.create().enableAbandonedNodeEnforcement(false);
+        final ChangeStreamMutation unknown = ChangeStreamMutationFactory.createUnknownMutation(
+                ByteString.copyFromUtf8("rk"), Instant.parse("2024-01-01T00:01:30Z"), "cf", ByteString.copyFromUtf8("q"));
+        final PCollection<KV<ByteString, ChangeStreamMutation>> mutations = pipeline.apply(TestStream
+                .create(MUTATION_CODER)
+                .advanceWatermarkTo(org.joda.time.Instant.parse("2024-01-01T00:00:30Z"))
+                .addElements(
+                        TimestampedValue.of(KV.of(MUTATION.getRowKey(), MUTATION), org.joda.time.Instant.EPOCH),
+                        TimestampedValue.of(KV.of(unknown.getRowKey(), unknown), org.joda.time.Instant.EPOCH))
+                .advanceWatermarkToInfinity());
+
+        final ErrorHandler.BadRecordErrorHandler<PCollection<Long>> failures = pipeline
+                .registerBadRecordErrorHandler(new CountPerMinute<>());
+        final MErrorHandler errorHandler = MErrorHandler.of(failures);
+        final PCollection<Long> changes = source(pipeline, errorHandler)
+                .convertChangeStream(mutations, parameters("", ""), errorHandler)
+                .getSinglePCollection()
+                .apply(new CountPerMinute<>());
+        errorHandler.close();
+
+        PAssert.that(changes).inWindow(minute("2024-01-01T00:00:00Z")).containsInAnyOrder(3L);
+        PAssert.that(changes).inWindow(minute("2024-01-01T00:01:00Z")).empty();
+        PAssert.that(failures.getOutput()).inWindow(minute("2024-01-01T00:00:00Z")).empty();
+        PAssert.that(failures.getOutput()).inWindow(minute("2024-01-01T00:01:00Z")).containsInAnyOrder(1L);
+        pipeline.run();
+    }
+
+    private static IntervalWindow minute(final String start) {
+        return new IntervalWindow(org.joda.time.Instant.parse(start), Duration.standardMinutes(1));
+    }
+
+    private static class CountPerMinute<T> extends PTransform<PCollection<T>, PCollection<Long>> {
+
+        @Override
+        public PCollection<Long> expand(final PCollection<T> input) {
+            return input
+                    .apply(Window.into(FixedWindows.of(Duration.standardMinutes(1))))
+                    .apply(Combine.globally(Count.<T>combineFn()).withoutDefaults());
+        }
     }
 
 }
