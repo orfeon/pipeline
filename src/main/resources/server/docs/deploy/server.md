@@ -44,7 +44,8 @@ The same launch is available to AI clients: the MCP tool `launch-pipeline` (`con
 resolution; `run-pipeline` with `dryRun: true` validates a config beforehand (returning every step's
 resolved schema and the feature transforms' plans), and `get-job` / `get-job-logs` / `list-job-errors`
 follow the launched job whatever the runner. The server's service account needs the launch
-permissions listed below for every target the clients may use.
+permissions listed below for every target the clients may use. The agent launches only what the user
+[approved in the Builder](#what-the-agent-asks-you-to-approve).
 
 ## Environment variables
 
@@ -115,6 +116,25 @@ The pipeline images themselves (not the server) read `MPIPELINE_CONFIG`,
 
 The diagnosis tools additionally need the roles listed in [diagnosis.md](diagnosis.md#3-configure-the-server).
 
+## What the agent asks you to approve
+
+The Pipeline Builder's agent works with the server's credentials, and it reads text that other people
+wrote, such as job logs. It therefore makes two kinds of calls only after you approved them in the Builder:
+
+- launching a job (`launchPipeline`),
+- running a pipeline for real (`runPipeline` with `dryRun: false`), also with dummy data.
+
+The agent pane shows such a call with everything it would run with: the config, its difference from the
+pipeline on the canvas, the runner and the launch parameters. Nothing of the agent's answer runs until you
+have decided. A call you reject does not run, and neither does one that still waits when you write the
+next message. Dry runs, documentation, source code and job lookups need no approval.
+
+An approval counts once: the server refuses a request that was already answered, for example in a second
+tab. Each instance of the server knows only the requests it answered itself.
+
+Every request and decision is a line of the agent's log on stdout (`log_type: pipeline_agent`), with the
+events `tool_approval_request` and `tool_approval_decision`.
+
 ## Calling the REST API
 
 `/api/pipeline`, `/api/launch`, `/api/agent` and `/api/feature` run pipelines, launch jobs or drive the agent
@@ -122,6 +142,11 @@ with the server's credentials, so they accept only `POST` requests with `Content
 refuse requests a browser marks as cross-site (`Sec-Fetch-Site: cross-site` / `same-site`). This keeps a web page
 on another site from driving them through your browser (cross-site request forgery). The Builder UI already
 sends such requests; a script calling the API must send `Content-Type: application/json` too.
+
+An answer of `/api/agent` that ends with calls [waiting for approval](#what-the-agent-asks-you-to-approve) has
+the field `toolApprovalRequest` on a message: a JSON text that lists the calls in `toolCalls`, those that wait
+with `status: APPROVAL_REQUIRED`. To decide, append the answer to `history` unchanged and send it again with
+`approvedToolCalls`: the ids of the calls you approve, `[]` to reject all of them.
 
 ## Connecting an MCP client
 

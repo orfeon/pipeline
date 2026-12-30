@@ -178,6 +178,16 @@ The agent is the pipeline's co-author, so it lives in a persistent right pane
   removed modules, system/options) with chips that flash the node. **Accept** commits
   (`acceptPending`, with an Undo of the previous config), **Reject** discards. Older
   messages keep a "Propose this config" badge to re-propose.
+- **Approval.** A launch or a run that is not dry waits until the user approves it (`ToolApproval` on the
+  server). The answer then ends with the calls of the turn, the first of which carries `toolApprovalRequest`:
+  a JSON text written by LangChain4j. `agentCreateApprovalEl` shows each call that waits, with all its
+  arguments, from that text and not from the `toolCall` messages, because the approved calls run with the
+  arguments in it. The decisions are sent together once every call has one: `/api/agent` gets the history
+  with the request in it, unchanged, plus `approvedToolCalls` (the ids of the approved calls). Before that
+  the pane drops the request from its own chat and gives the calls a placeholder result (`REJECTED: ...` /
+  `UNKNOWN: ...`), which the answer replaces. When the answer is lost, the placeholder tells the user and
+  the model that the call may have run, and a reload does not ask for it again. A message written instead of
+  a decision needs nothing special: the server tells the model that the calls did not run.
 - **Selection context.** `workspace.selection` is set by clicking a canvas node
   (Drawflow `nodeSelected`), by the editor cursor (nearest enclosing `- name:` block), or by
   an `@module` mention; the pane shows it as a chip and sends it as `selection` in the
@@ -358,6 +368,8 @@ Examples:
 | Function | Description |
 |----------|-------------|
 | `agentSend(input)` | Sends a user message (+ config YAML + selection) to `/api/agent` |
+| `agentWaitingCalls()` | The calls the chat ends with that wait for the user's approval |
+| `agentDecide(decisions)` | Sends the user's decisions about these calls to `/api/agent` |
 | `agentPropose(configText)` | Parses an agent config and sets it as the store's pending proposal |
 | `agentAccept()` / `agentReject()` / `agentUndoAccept()` | Pending bar actions |
 | `showView(view)` / `toggleAgentPane()` (views.js) | Center view switch / pane toggle |

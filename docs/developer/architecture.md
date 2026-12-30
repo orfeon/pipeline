@@ -201,7 +201,11 @@ Built with the `server` Maven profile (WAR, Jetty EE11 12). Surfaces:
 - **Webhook / Agent** — `PipelineWebhookServer`, `agent/PipelineAgent` (langchain4j) whose tools
   (`agent/tool/*`: `DocsReader`, `CodeReader`, `JobTools`, `PipelineExecutor`, `FeatureValidator`,
   `PipelineLauncher`) are thin wrappers over the MCP tools through `McpToolBridge` — one implementation per
-  capability, agent names = camelCase of the MCP names.
+  capability, agent names = camelCase of the MCP names. The server keeps no conversation: the browser sends the
+  history with every request (`AgentHistory` converts it). `agent/ToolApproval` is the policy that makes a launch and
+  a run that is not dry wait for the user (LangChain4j's tool approval): the turn that waits is part of that history,
+  and the next request brings the user's decision. An agent tool that does more than read must be added to the policy;
+  `PipelineAgentTest` fails for one that is not.
 
 `src/main/resources/server/docs/` is the **canonical location for user-facing docs**: the MCP
 `read-docs` tool (and the agent's `readDocs` wrapper) reads `module/<type>/<name>.md` from the classpath

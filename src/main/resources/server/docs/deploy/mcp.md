@@ -11,7 +11,10 @@ Pipeline Builder's built-in agent runs, exposed to any MCP host.
   completions), one prompt.
 - The Pipeline Builder agent's tools are thin wrappers over the same implementations
   (`McpToolBridge`); an agent tool is the camelCase form of the MCP tool name (`run-pipeline` /
-  `runPipeline`), so everything below applies to both.
+  `runPipeline`), so everything below applies to both. One thing differs: the agent launches a job or runs
+  a pipeline for real only after the user
+  [approved the call in the Builder](server.md#what-the-agent-asks-you-to-approve), while an MCP client
+  asks its user by its own rules.
 
 ## Protocol
 
