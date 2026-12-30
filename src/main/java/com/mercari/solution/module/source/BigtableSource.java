@@ -8,6 +8,7 @@ import com.google.protobuf.ByteString;
 import com.mercari.solution.module.*;
 import com.mercari.solution.util.DateTimeUtil;
 import com.mercari.solution.util.cloud.google.BigtableUtil;
+import com.mercari.solution.util.pipeline.AssemblyEffects;
 import com.mercari.solution.util.schema.BigtableSchemaUtil;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.generic.GenericRecordBuilder;
@@ -357,6 +358,11 @@ public class BigtableSource extends Source {
         }
         if(parameters.changeStream.existingPipelineOptions != null) {
             readChangeStream = readChangeStream.withExistingPipelineOptions(parameters.changeStream.existingPipelineOptions);
+        }
+        if(!Boolean.FALSE.equals(parameters.changeStream.createOrUpdateMetadataTable) && !AssemblyEffects.allows(
+                "the change stream of the table " + parameters.tableId + " creates or updates its metadata table")) {
+            // Beam creates the table as a part of checking the settings, so this leaves out the checks as well
+            readChangeStream = readChangeStream.withoutValidation();
         }
 
         return readChangeStream;

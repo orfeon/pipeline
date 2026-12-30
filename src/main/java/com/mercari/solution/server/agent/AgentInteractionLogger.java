@@ -2,6 +2,7 @@ package com.mercari.solution.server.agent;
 
 import com.google.gson.Gson;
 import dev.langchain4j.service.tool.ToolExecution;
+import dev.langchain4j.service.tool.policy.PendingToolCall;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -25,7 +26,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * counters/durations are always numbers, and every event carries the same envelope
  * (log_type / event / conversation_id / request_id / model / turn).
  *
- * Events: user_message, tool_execution, assistant_message, completion, error.
+ * Events: user_message, tool_execution, tool_approval_request, tool_approval_decision, assistant_message,
+ * completion, error. A call the user has to approve gets a tool_approval_request, then in the request that brings the
+ * decision a tool_approval_decision and, when it was approved, a tool_execution, all with the same tool_id.
  */
 public class AgentInteractionLogger {
 
@@ -69,6 +72,27 @@ public class AgentInteractionLogger {
         fields.put("duration_ms", execution.duration().toMillis());
         emit(execution.hasFailed() ? "WARNING" : "INFO", "tool_execution",
                 "pipeline-agent tool " + execution.request().name(), fields);
+    }
+
+    /** A call that waits for the user's approval. */
+    public void toolApprovalRequest(final PendingToolCall call) {
+        final Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("tool_id", call.toolExecutionRequest().id());
+        fields.put("tool_name", call.toolName());
+        fields.put("tool_arguments", truncate(call.toolArguments()));
+        fields.put("approval_reason", truncate(call.approvalRequiredReason()));
+        emit("INFO", "tool_approval_request",
+                "pipeline-agent tool " + call.toolName() + " waits for approval", fields);
+    }
+
+    /** What the user decided about a call that waited for approval. */
+    public void toolApprovalDecision(final PendingToolCall call, final boolean approved) {
+        final Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("tool_id", call.toolExecutionRequest().id());
+        fields.put("tool_name", call.toolName());
+        fields.put("tool_approved", approved);
+        emit("INFO", "tool_approval_decision",
+                "pipeline-agent tool " + call.toolName() + (approved ? " approved" : " rejected"), fields);
     }
 
     public void assistantMessage(final String content) {

@@ -58,6 +58,12 @@ function restoreWorkspace() {
     }
 }
 
+/** Save now, for a change that a reload right after it must not undo. */
+export function saveWorkspaceNow() {
+    clearTimeout(saveTimer);
+    saveWorkspace();
+}
+
 /**
  * Drop the saved workspace and any pending save, so a subsequent reload
  * starts from an empty canvas.

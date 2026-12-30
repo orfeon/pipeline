@@ -164,6 +164,22 @@ docker run \
   * Assembly may still call external services that a module needs for schema resolution (for example a
     BigQuery dry-run query or a Spanner schema read), so the same credentials as a real run are required.
 
+### What a dry run changes
+
+A dry run assembles the pipeline as a run does, and a few modules act while they are assembled. A dry run
+therefore does this too:
+
+- A config or a file of `system.imports` that is read from a Pub/Sub subscription is taken off the subscription.
+- A [pubsub](../module/source/pubsub.md) source with `seek` moves the position of its subscription.
+- A [jdbc](../module/source/jdbc.md) source runs its `prepareCalls` on the database.
+- A [postgres](../module/source/postgres.md) source with `cdc.createSlot: true` creates the replication slot.
+- A [bigtable](../module/source/bigtable.md) source that reads a change stream creates or updates the metadata
+  table, unless `createOrUpdateMetadataTable` is `false`.
+- A [feature](../module/transform/feature.md) transform writes its `output.manifest`.
+
+Only the dry runs that the agent of the Pipeline Builder makes on its own
+[do none of this](../deploy/server.md#what-the-agent-asks-you-to-approve).
+
 ## Notes on Flex Template launches
 
 * The Flex Template launcher VM pulls the pipeline image with the **execution project's Compute Engine

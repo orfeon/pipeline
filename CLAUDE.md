@@ -167,7 +167,11 @@ transform/sink consuming them via `inputs` gets an assembly-time warning (see
   MCP 2026-07-28 only: built on the SDK's `io.modelcontextprotocol.modern` packages (do not use the legacy
   `io.modelcontextprotocol.server.McpServer*` / `.spec` types; the header validator in
   `io.modelcontextprotocol.server.transport` is shared with the modern transport).
-- `PipelineWebhookServer.java`, `agent/` (PipelineAgent + tools). Docs served from `src/main/resources/server/docs/`.
+- `PipelineWebhookServer.java`, `agent/` (PipelineAgent + tools; `ToolApproval`: a launch or a run that is not dry waits
+  for the user's approval in the Builder — add every new agent tool that does more than read to it. The calls that need
+  no approval run in `util/pipeline/AssemblyEffects.without`: code that changes something outside while a config is loaded
+  or a pipeline assembled asks `AssemblyEffects` first, and `server/docs/exec/README.md` lists it). Docs served from
+  `src/main/resources/server/docs/`.
 - `launch/` — `/api/launch` targets: `Launcher` SPI keyed `runner/environment` (`dataflow/flexTemplate`,
   `direct/cloudRunJob`, `direct/cloudRunWorkerPool`, `spark/dataprocServerless`), `LaunchDefaults` (the only
   reader of `MERCARI_PIPELINE_LAUNCH[_<RUNNER>]_<KEY>` env vars + metadata fallbacks), `LaunchSchema` (turns

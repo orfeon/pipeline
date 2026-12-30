@@ -9,6 +9,7 @@ import com.mercari.solution.util.schema.converter.ElementToRowConverter;
 import com.mercari.solution.util.domain.sql.beamsql.udf.AggregateFunctions;
 import com.mercari.solution.util.domain.sql.beamsql.udf.ArrayFunctions;
 import com.mercari.solution.util.domain.sql.beamsql.udf.MathFunctions;
+import com.mercari.solution.util.pipeline.AssemblyEffects;
 import com.mercari.solution.util.pipeline.lookup.LookupSeekableTable;
 import com.mercari.solution.util.pipeline.lookup.LookupSource;
 import com.mercari.solution.util.pipeline.lookup.source.LookupSourceConfig;
@@ -27,9 +28,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
+import java.util.regex.Pattern;
 
 @Transform.Module(name="beamsql")
 public class BeamSQLTransform extends Transform {
+
+    /** CREATE FUNCTION ... USING JAR: Beam loads the jar while it plans the query. */
+    private static final Pattern DDL_JAR = Pattern.compile("\\bJAR\\b", Pattern.CASE_INSENSITIVE);
 
     private static class Parameters implements Serializable {
 
@@ -173,6 +178,9 @@ public class BeamSQLTransform extends Transform {
                 .query(parameters.sql)
                 .withQueryPlannerClass(org.apache.beam.sdk.extensions.sql.impl.CalciteQueryPlanner.class);
         if(parameters.ddl != null) {
+            if(DDL_JAR.matcher(parameters.ddl).find()) {
+                AssemblyEffects.require("the ddl loads code from a jar into this process");
+            }
             transform = transform.withDdlString(parameters.ddl);
         }
         if(!parameters.namedParameters.isEmpty()) {

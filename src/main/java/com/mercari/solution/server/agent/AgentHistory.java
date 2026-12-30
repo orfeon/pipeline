@@ -7,6 +7,7 @@ import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.service.tool.policy.ToolApprovalMarker;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -37,11 +38,18 @@ import java.util.UUID;
  *       turn (base64), stored on the JSON message of that part and handed back to the model on
  *       replay. Optional: older conversations kept by the browser do not have it.</li>
  * </ul>
- * The UI stores and returns the messages untouched.
+ *
+ * <p>A turn whose calls wait for the user's approval ({@link ToolApproval}) carries {@code toolApprovalRequest} on its
+ * first tool call: the request as LangChain4j wrote it, a JSON text. The UI shows the calls from this text, because
+ * the approved calls run with the arguments in it.
+ *
+ * <p>The UI stores and returns the messages untouched, except that it drops {@code toolApprovalRequest} from a turn
+ * once the user decided.
  */
 final class AgentHistory {
 
     static final String FIELD_SIGNATURE = "thoughtSignature";
+    static final String FIELD_APPROVAL_REQUEST = "toolApprovalRequest";
 
     /**
      * AiMessage attributes under which langchain4j-google-genai keeps thought signatures: the plain
@@ -49,6 +57,9 @@ final class AgentHistory {
      */
     static final String ATTRIBUTE_SIGNATURE = "thought_signature";
     static final String ATTRIBUTE_SIGNATURE_PREFIX = "thought_signature_";
+
+    /** AiMessage attribute by which langchain4j finds the turn to resume in the chat memory. */
+    static final String ATTRIBUTE_APPROVAL_REQUEST = ToolApprovalMarker.ATTRIBUTE;
 
     private AgentHistory() {
     }
@@ -100,6 +111,7 @@ final class AgentHistory {
                 final ToolExecutionRequest request = toToolRequest(msg.getAsJsonObject("toolCall"));
                 requests.add(request);
                 signature.ifPresent(s -> attributes.put(ATTRIBUTE_SIGNATURE_PREFIX + request.id(), s));
+                getString(msg, FIELD_APPROVAL_REQUEST).ifPresent(s -> attributes.put(ATTRIBUTE_APPROVAL_REQUEST, s));
             } else {
                 text.append(getString(msg, "content").orElse(""));
                 signature.ifPresent(s -> attributes.put(ATTRIBUTE_SIGNATURE, s));
@@ -139,6 +151,7 @@ final class AgentHistory {
                         json.add(textMessage);
                     }
                     if (hasTools) {
+                        String approvalRequest = approvalRequest(aiMessage).orElse(null);
                         for (final ToolExecutionRequest toolRequest : aiMessage.toolExecutionRequests()) {
                             final Map<String, Object> toolCallMessage = new LinkedHashMap<>();
                             toolCallMessage.put("role", "assistant");
@@ -150,6 +163,10 @@ final class AgentHistory {
                             ));
                             if (toolRequest.id() != null) {
                                 putSignature(toolCallMessage, aiMessage, ATTRIBUTE_SIGNATURE_PREFIX + toolRequest.id());
+                            }
+                            if (approvalRequest != null) {
+                                toolCallMessage.put(FIELD_APPROVAL_REQUEST, approvalRequest);
+                                approvalRequest = null; // once per turn
                             }
                             json.add(toolCallMessage);
                         }
@@ -170,6 +187,33 @@ final class AgentHistory {
             }
         }
         return json;
+    }
+
+    /** The request a turn waits on for the user's approval, as LangChain4j wrote it; empty for any other message. */
+    static Optional<String> approvalRequest(final ChatMessage message) {
+        return message instanceof AiMessage aiMessage && aiMessage.hasToolExecutionRequests()
+                ? Optional.ofNullable(aiMessage.attribute(ATTRIBUTE_APPROVAL_REQUEST, String.class))
+                : Optional.empty();
+    }
+
+    /**
+     * Gives every turn whose tool calls have no results the {@code result} for each of its calls. The calls of a turn
+     * that waited for approval have none when the conversation went on without a decision, and the model API refuses a
+     * call without a result.
+     */
+    static List<ChatMessage> answerOpenCalls(final List<ChatMessage> messages, final String result) {
+        final List<ChatMessage> answered = new ArrayList<>();
+        for (int i = 0; i < messages.size(); i++) {
+            answered.add(messages.get(i));
+            final boolean hasResults = i + 1 < messages.size()
+                    && messages.get(i + 1) instanceof ToolExecutionResultMessage;
+            if (messages.get(i) instanceof AiMessage aiMessage && !hasResults) {
+                for (final ToolExecutionRequest request : aiMessage.toolExecutionRequests()) {
+                    answered.add(ToolExecutionResultMessage.from(request, result));
+                }
+            }
+        }
+        return answered;
     }
 
     private static void putSignature(final Map<String, Object> jsonMessage, final AiMessage aiMessage, final String attribute) {

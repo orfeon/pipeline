@@ -5,6 +5,10 @@
  * Proposals: a config returned by the agent is never applied directly. It
  * becomes the workspace's pending proposal, which the canvas and the editor
  * show as a diff; the pane's Accept / Reject bar commits or discards it.
+ * Approval: a call that acts outside the chat (launching a job, running a
+ * pipeline for real) waits until the user approves it. The server keeps no
+ * conversation, so the waiting calls are part of the chat, as the
+ * `toolApprovalRequest` of the last turn.
  * Context: the workspace selection (clicked node / editor cursor) is shown as a
  * chip and sent with each message; `@module` in the input completes module names.
  * The chat state lives in the store (`agent`) so auto-save restores it.
@@ -14,10 +18,24 @@
 import { $id, on, escapeHtml, setStatus, postJson, dumpYaml } from './util.js';
 import { highlightNodeByName } from './canvas.js';
 import { flushEditor } from './editor.js';
+import { saveWorkspaceNow } from './autosave.js';
 import * as workspace from './workspace.js';
 import { showView } from './views.js';
 
 const SOURCE = 'agent';
+
+// The results of calls the user decided about, until the answer of the server replaces them. They stay in the chat
+// when that answer is lost (timeout, reload); the words before the colon are the ones the server uses.
+const RESULT_REJECTED = 'REJECTED: the user did not approve this call, so it did not run.';
+const RESULT_UNKNOWN = 'UNKNOWN: the result of this call was lost. It may have run: check that before you repeat it.';
+
+const TOOL_STATUS = {
+    success: { icon: 'bi-check-circle-fill', title: 'Succeeded' },
+    error: { icon: 'bi-x-circle-fill', title: 'Failed' },
+    waiting: { icon: 'bi-hourglass-split', title: 'Waiting' },
+    skipped: { icon: 'bi-slash-circle', title: 'Did not run' },
+    unknown: { icon: 'bi-question-circle', title: 'The result is not known' }
+};
 
 let agentChatHistory = [];
 let agentConversationId = null; // correlates server-side agent logs across turns of one chat
@@ -280,7 +298,7 @@ function agentRenderMessages() {
                 i++;
             }
             const toolCalls = agentPairToolCalls(calls, results);
-            container.appendChild(agentCreateToolGroupEl(toolCalls));
+            container.appendChild(agentCreateToolGroupEl(toolCalls, i === agentChatHistory.length));
         } else if (msg.role === 'assistant') {
             container.appendChild(agentCreateAssistantMessageEl(agentParseAssistantContent(msg.content)));
             i++;
@@ -288,6 +306,11 @@ function agentRenderMessages() {
             // Orphaned tool result (shouldn't happen normally), skip
             i++;
         }
+    }
+
+    const waitingCalls = agentWaitingCalls();
+    if (waitingCalls.length > 0) {
+        container.appendChild(agentCreateApprovalEl(waitingCalls));
     }
 
     // Scroll to bottom
@@ -363,33 +386,7 @@ function agentCreateAssistantMessageEl(parsed) {
         });
         bubble.appendChild(badge);
 
-        // Diff of this config against the current pipeline, computed on demand
-        const diffBadge = document.createElement('div');
-        diffBadge.className = 'agent-config-badge agent-diff-badge';
-        diffBadge.innerHTML = '<i class="bi bi-file-diff me-1"></i>View diff';
-        bubble.appendChild(diffBadge);
-
-        let diffEl = null;
-        diffBadge.addEventListener('click', function() {
-            if (diffEl) {
-                diffEl.remove();
-                diffEl = null;
-                diffBadge.innerHTML = '<i class="bi bi-file-diff me-1"></i>View diff';
-                return;
-            }
-            const ops = agentDiffLines(agentGetCanvasConfigYaml(), parsed.config);
-            const changed = ops.some(function(op) { return op.type !== ' '; });
-            diffEl = changed
-                ? agentCreateDiffEl(ops)
-                : (function() {
-                    const el = document.createElement('div');
-                    el.className = 'agent-diff-empty';
-                    el.textContent = 'No differences from the current pipeline.';
-                    return el;
-                })();
-            diffBadge.insertAdjacentElement('afterend', diffEl);
-            diffBadge.innerHTML = '<i class="bi bi-file-diff me-1"></i>Hide diff';
-        });
+        bubble.appendChild(agentCreateDiffBadge(parsed.config));
 
         const pre = document.createElement('pre');
         pre.textContent = parsed.config;
@@ -406,6 +403,36 @@ function agentCreateAssistantMessageEl(parsed) {
     }
 
     return msg;
+}
+
+/** A badge that shows / hides the diff of a config against the current pipeline, computed on demand. */
+function agentCreateDiffBadge(configText) {
+    const badge = document.createElement('div');
+    badge.className = 'agent-config-badge agent-diff-badge';
+    badge.innerHTML = '<i class="bi bi-file-diff me-1"></i>View diff';
+
+    let diffEl = null;
+    badge.addEventListener('click', function() {
+        if (diffEl) {
+            diffEl.remove();
+            diffEl = null;
+            badge.innerHTML = '<i class="bi bi-file-diff me-1"></i>View diff';
+            return;
+        }
+        const ops = agentDiffLines(agentGetCanvasConfigYaml(), configText);
+        const changed = ops.some(function(op) { return op.type !== ' '; });
+        diffEl = changed
+            ? agentCreateDiffEl(ops)
+            : (function() {
+                const el = document.createElement('div');
+                el.className = 'agent-diff-empty';
+                el.textContent = 'No differences from the current pipeline.';
+                return el;
+            })();
+        badge.insertAdjacentElement('afterend', diffEl);
+        badge.innerHTML = '<i class="bi bi-file-diff me-1"></i>Hide diff';
+    });
+    return badge;
 }
 
 function agentCreateValidationEl(validation) {
@@ -521,9 +548,10 @@ function agentCreateQuestionsEl(questions) {
 }
 
 /**
- * Human-readable label and result status for a tool call.
+ * Human-readable label and result status (a key of TOOL_STATUS, or null) for a tool call.
+ * `isLast`: nothing follows the call in the chat but calls and results.
  */
-function agentToolInfo(toolCall, result) {
+function agentToolInfo(toolCall, result, isLast) {
     let args = {};
     try {
         args = JSON.parse(toolCall.arguments || '{}');
@@ -535,7 +563,11 @@ function agentToolInfo(toolCall, result) {
     switch (toolCall.name) {
         case 'run':
         case 'execute':
+        case 'runPipeline':
             label = args.dryRun === false ? 'Running pipeline' : 'Validating config (dry run)';
+            break;
+        case 'launchPipeline':
+            label = 'Launching pipeline' + (args.runner ? ' on ' + args.runner : '');
             break;
         case 'listModules':
             label = 'Listing available modules' + (args.type ? ': ' + args.type : '');
@@ -553,12 +585,19 @@ function agentToolInfo(toolCall, result) {
         status = 'error';
     } else if (content.startsWith('SUCCESS')) {
         status = 'success';
+    } else if (content.startsWith('REJECTED') || content.startsWith('NOT RUN')) {
+        status = 'skipped';
+    } else if (content.startsWith('UNKNOWN')) {
+        status = isLast && agentIsSending ? 'waiting' : 'unknown';
+    } else if (!result) {
+        // only a call that waited for approval has no result; it did not run when the chat went on without a decision
+        status = isLast ? 'waiting' : 'skipped';
     }
 
     return { label: label, status: status };
 }
 
-function agentCreateToolGroupEl(toolCalls) {
+function agentCreateToolGroupEl(toolCalls, isLast) {
     const group = document.createElement('div');
     group.className = 'agent-tool-group';
 
@@ -566,13 +605,11 @@ function agentCreateToolGroupEl(toolCalls) {
     toggle.className = 'agent-tool-toggle';
     let summaryHtml = '<i class="bi bi-chevron-right"></i><i class="bi bi-gear"></i>';
     toolCalls.forEach(function(tc) {
-        const info = agentToolInfo(tc.call.toolCall, tc.result);
-        let statusIcon = '';
-        if (info.status === 'success') {
-            statusIcon = '<i class="bi bi-check-circle-fill agent-tool-status success"></i>';
-        } else if (info.status === 'error') {
-            statusIcon = '<i class="bi bi-x-circle-fill agent-tool-status error"></i>';
-        }
+        const info = agentToolInfo(tc.call.toolCall, tc.result, isLast);
+        const status = TOOL_STATUS[info.status];
+        const statusIcon = status
+            ? '<i class="bi ' + status.icon + ' agent-tool-status ' + info.status + '" title="' + status.title + '"></i>'
+            : '';
         summaryHtml += '<span class="agent-tool-label">' + escapeHtml(info.label) + statusIcon + '</span>';
     });
     toggle.innerHTML = summaryHtml;
@@ -581,7 +618,7 @@ function agentCreateToolGroupEl(toolCalls) {
     detail.className = 'agent-tool-detail';
 
     toolCalls.forEach(function(tc) {
-        const info = agentToolInfo(tc.call.toolCall, tc.result);
+        const info = agentToolInfo(tc.call.toolCall, tc.result, isLast);
         let detailText = info.label + '\n';
         detailText += 'Call: ' + tc.call.toolCall.name + '(' + (tc.call.toolCall.arguments || '') + ')\n';
         if (tc.result) {
@@ -601,6 +638,153 @@ function agentCreateToolGroupEl(toolCalls) {
     group.appendChild(toggle);
     group.appendChild(detail);
     return group;
+}
+
+// =============================
+// Approval of tool calls
+// =============================
+
+/** Index of the first message of the model turn the chat ends with (its length when it ends with another role). */
+function agentLastTurnStart() {
+    let start = agentChatHistory.length;
+    while (start > 0 && agentChatHistory[start - 1].role === 'assistant') start--;
+    return start;
+}
+
+/**
+ * The calls the chat ends with that wait for the user's approval: [{ toolExecutionRequest: {id, name, arguments},
+ * approvalRequiredReason }], or []. They are read from the request of the server, not from the messages of the
+ * calls: an approved call runs with the arguments in the request.
+ */
+function agentWaitingCalls() {
+    const waiting = agentChatHistory.slice(agentLastTurnStart()).find(function(msg) {
+        return msg.toolApprovalRequest;
+    });
+    if (!waiting) return [];
+    try {
+        return JSON.parse(waiting.toolApprovalRequest).toolCalls.filter(function(call) {
+            return call.status === 'APPROVAL_REQUIRED';
+        });
+    } catch (e) {
+        return []; // unreadable: the calls cannot be approved, the next message goes on without them
+    }
+}
+
+function agentCreateApprovalEl(waitingCalls) {
+    const msg = document.createElement('div');
+    msg.className = 'agent-message assistant';
+    msg.innerHTML =
+        '<div class="agent-message-avatar"><i class="bi bi-robot"></i></div>' +
+        '<div class="agent-message-bubble agent-approval"></div>';
+    const bubble = msg.querySelector('.agent-message-bubble');
+
+    // The decisions go to the server together, once every call has one
+    const decisions = new Map();
+    waitingCalls.forEach(function(call) {
+        const id = call.toolExecutionRequest.id;
+        bubble.appendChild(agentCreateApprovalCallEl(call, function(approved) {
+            decisions.set(id, approved);
+            if (decisions.size === waitingCalls.length) agentDecide(decisions);
+        }));
+    });
+
+    const hint = document.createElement('div');
+    hint.className = 'agent-approval-hint';
+    hint.textContent = waitingCalls.length > 1
+        ? 'Nothing runs until you have decided on every call. If you write a message instead, none of them runs.'
+        : 'Nothing runs until you approve. If you write a message instead, the call does not run.';
+    bubble.appendChild(hint);
+    return msg;
+}
+
+/** One waiting call with everything it would run with: the user approves what is shown here. */
+function agentCreateApprovalCallEl(call, onDecide) {
+    const request = call.toolExecutionRequest;
+    const el = document.createElement('div');
+    el.className = 'agent-approval-call';
+
+    const add = function(className, text) {
+        const div = document.createElement('div');
+        div.className = className;
+        div.textContent = text;
+        el.appendChild(div);
+        return div;
+    };
+    add('agent-approval-title', {
+        runPipeline: 'Run this pipeline?',
+        launchPipeline: 'Launch this pipeline?'
+    }[request.name] || 'Call ' + request.name + '?');
+    if (call.approvalRequiredReason) add('agent-approval-reason', call.approvalRequiredReason);
+
+    let args = null;
+    try {
+        args = JSON.parse(request.arguments || '{}');
+    } catch (e) {
+        // not JSON, shown as it is
+    }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+        args = { arguments: request.arguments };
+    }
+    const asText = function(value) {
+        return typeof value === 'string' ? value : JSON.stringify(value);
+    };
+    Object.keys(args).forEach(function(name) {
+        if (name !== 'config') add('agent-approval-argument', name + ': ' + asText(args[name]));
+    });
+    if (args.config !== undefined) {
+        const config = asText(args.config);
+        const lines = config.trimEnd().split('\n').length;
+        add('agent-approval-argument', 'config (' + lines + ' line' + (lines === 1 ? '' : 's') + '):');
+        el.appendChild(agentCreateDiffBadge(config));
+        const pre = document.createElement('pre');
+        pre.textContent = config;
+        el.appendChild(pre);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'agent-approval-actions';
+    const buttons = [
+        { approved: true, label: 'Approve', icon: 'bi-check-lg', style: 'btn-outline-success' },
+        { approved: false, label: 'Reject', icon: 'bi-x-lg', style: 'btn-outline-secondary' }
+    ].map(function(choice) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-sm ' + choice.style;
+        button.innerHTML = '<i class="bi ' + choice.icon + '"></i> ' + choice.label;
+        button.addEventListener('click', function() {
+            buttons.forEach(function(other) { other.classList.toggle('active', other === button); });
+            onDecide(choice.approved);
+        });
+        actions.appendChild(button);
+        return button;
+    });
+    el.appendChild(actions);
+    return el;
+}
+
+/**
+ * Sends the user's decisions (call id -> approved) about the calls the chat ends with.
+ * The request leaves the chat before it is sent, so that a reload does not ask for the same calls again.
+ */
+function agentDecide(decisions) {
+    if (!agentIsReadyToSend()) return;
+    const history = agentChatHistory;
+    const results = history.slice(agentLastTurnStart()).filter(function(msg) {
+        return msg.toolCall;
+    }).map(function(msg) {
+        return {
+            role: 'tool',
+            content: decisions.get(msg.toolCall.id) === false ? RESULT_REJECTED : RESULT_UNKNOWN,
+            toolCall: { id: msg.toolCall.id, name: msg.toolCall.name, arguments: '' }
+        };
+    });
+    agentChatHistory = history.map(function(msg) {
+        const { toolApprovalRequest, ...rest } = msg;
+        return rest;
+    }).concat(results);
+    const approved = Array.from(decisions.keys()).filter(function(id) { return decisions.get(id); });
+    // an approved run answers when the pipeline has finished
+    agentRequest({ history: history, approvedToolCalls: approved }, 300000, results.length);
 }
 
 // =============================
@@ -644,38 +828,52 @@ function agentSendFromInput() {
     agentSend(input);
 }
 
-function agentSend(input) {
-    if (agentIsSending) return;
-    // The agent must see the config on screen: push a pending editor edit
-    // first, and refuse while the text is not a valid config.
+/**
+ * The agent must see the config on screen: push a pending editor edit first,
+ * and refuse while the text is not a valid config.
+ */
+function agentIsReadyToSend() {
+    if (agentIsSending) return false;
     if (!flushEditor()) {
         setStatus('Fix the config text before asking the agent — the store keeps the previous config', 'warning');
-        return;
+        return false;
     }
+    return true;
+}
 
-    // Add user message to history
+function agentSend(input) {
+    if (!agentIsReadyToSend()) return;
     agentChatHistory.push({ role: 'user', content: input });
-    agentRenderMessages();
+    agentRequest({ history: agentChatHistory }, 120000, 0);
+}
 
-    // Show loading
+/**
+ * Posts `body` to the agent, together with the current pipeline config and selection, and appends the messages of
+ * the answer to the chat. They replace the last `placeholders` messages of the chat, which stay when none arrive.
+ */
+function agentRequest(body, timeoutMs, placeholders) {
     agentIsSending = true;
+    setStatus(''); // e.g. that the agent waits for an approval
     $id('btn-agent-send').disabled = true;
+    $id('btn-agent-clear').disabled = true;
+    agentRenderMessages();
     const container = $id('agent-chat-messages');
     container.insertAdjacentHTML('beforeend',
-        '<div class="agent-loading" id="agent-loading">' +
+        '<div class="agent-loading">' +
             '<div class="agent-message-avatar"><i class="bi bi-robot"></i></div>' +
             '<div class="agent-loading-dots"><span></span><span></span><span></span></div>' +
         '</div>');
     container.scrollTop = container.scrollHeight;
 
-    // Send to server together with the current pipeline config and selection
     if (!agentConversationId) {
         agentConversationId = (window.crypto && crypto.randomUUID)
             ? crypto.randomUUID()
             : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     }
     persistChat();
-    const body = { history: agentChatHistory, conversationId: agentConversationId };
+    // the delayed save would let a reload right after a decision restore the request, and the call could run twice
+    if (body.approvedToolCalls) saveWorkspaceNow();
+    body.conversationId = agentConversationId;
     const canvasYaml = agentGetCanvasConfigYaml();
     if (canvasYaml) {
         body.config = canvasYaml;
@@ -685,40 +883,23 @@ function agentSend(input) {
     if (selection && workspace.getModuleNames().indexOf(selection) >= 0) {
         body.selection = selection;
     }
-    postJson('/api/agent', body, 120000).then(function(newMessages) {
-        // Append new messages to history
-        if (Array.isArray(newMessages)) {
-            newMessages.forEach(function(msg) {
-                agentChatHistory.push(msg);
-            });
-        }
-        agentRenderMessages();
-
-        // A config in the last assistant message becomes the pending proposal
-        let lastAssistant = null;
-        for (let j = agentChatHistory.length - 1; j >= 0; j--) {
-            if (agentChatHistory[j].role === 'assistant' && !agentChatHistory[j].toolCall) {
-                lastAssistant = agentChatHistory[j];
-                break;
-            }
-        }
-        if (lastAssistant) {
-            const parsed = agentParseAssistantContent(lastAssistant.content);
-            if (parsed.config) {
-                agentPropose(parsed.config);
-            }
+    postJson('/api/agent', body, timeoutMs).then(function(newMessages) {
+        if (!Array.isArray(newMessages) || newMessages.length === 0) return;
+        agentChatHistory = agentChatHistory.slice(0, agentChatHistory.length - placeholders).concat(newMessages);
+        agentProposeFrom(newMessages);
+        if (agentWaitingCalls().length > 0) {
+            setStatus('The agent waits for your approval', 'warning');
         }
     }).catch(function(err) {
         agentChatHistory.push({
             role: 'assistant',
             content: JSON.stringify({ message: 'Sorry, an error occurred: ' + err.message })
         });
-        agentRenderMessages();
     }).finally(function() {
         agentIsSending = false;
         $id('btn-agent-send').disabled = false;
-        const loading = $id('agent-loading');
-        if (loading) loading.remove();
+        $id('btn-agent-clear').disabled = false;
+        agentRenderMessages();
         persistChat();
     });
 }
@@ -734,6 +915,16 @@ function agentClearHistory() {
 // =============================
 // Proposals: pending -> Accept / Reject
 // =============================
+
+/** A config in the last text of an answer becomes the pending proposal. */
+function agentProposeFrom(newMessages) {
+    const texts = newMessages.filter(function(msg) { return msg.role === 'assistant' && !msg.toolCall; });
+    if (texts.length === 0) return;
+    const parsed = agentParseAssistantContent(texts[texts.length - 1].content);
+    if (parsed.config) {
+        agentPropose(parsed.config);
+    }
+}
 
 function agentPropose(configText) {
     let config;

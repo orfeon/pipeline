@@ -9,6 +9,7 @@ import com.mercari.solution.util.domain.db.JdbcUtil;
 import com.mercari.solution.util.domain.db.PgOutput;
 import com.mercari.solution.util.domain.db.PostgresReplicationSource;
 import com.mercari.solution.util.domain.db.PostgresUtil;
+import com.mercari.solution.util.pipeline.AssemblyEffects;
 import com.mercari.solution.util.pipeline.cdc.PostgresChangeCapture;
 import com.mercari.solution.util.schema.AvroSchemaUtil;
 import com.mercari.solution.util.schema.converter.ResultSetToRecordConverter;
@@ -388,12 +389,14 @@ public class PostgresSource extends Source {
                         throw new IllegalModuleException("postgres source module[" + getName()
                                 + "].cdc.slot: " + cdc.slot + " does not exist. create it with: SELECT pg_create_logical_replication_slot('" + cdc.slot + "', 'pgoutput') or set cdc.createSlot: true");
                     }
-                    try(final PreparedStatement statement = connection
-                            .prepareStatement("SELECT pg_create_logical_replication_slot(?, 'pgoutput')")) {
-                        statement.setString(1, cdc.slot);
-                        statement.execute();
+                    if(AssemblyEffects.allows("source " + getName() + " creates the replication slot " + cdc.slot)) {
+                        try(final PreparedStatement statement = connection
+                                .prepareStatement("SELECT pg_create_logical_replication_slot(?, 'pgoutput')")) {
+                            statement.setString(1, cdc.slot);
+                            statement.execute();
+                        }
+                        LOG.info("postgres source module[{}] created logical replication slot: {}", getName(), cdc.slot);
                     }
-                    LOG.info("postgres source module[{}] created logical replication slot: {}", getName(), cdc.slot);
                 }
                 // primary key columns of the published tables: pins the change records'
                 // keysJson to the primary key even under REPLICA IDENTITY FULL (where the

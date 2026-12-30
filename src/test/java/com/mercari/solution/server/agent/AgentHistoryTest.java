@@ -139,6 +139,67 @@ public class AgentHistoryTest {
         Assertions.assertEquals("thanks", ((UserMessage) restored.get(5)).singleText());
     }
 
+    /** The request for the user's approval must come back from the browser as it was written. */
+    @Test
+    public void testWaitingTurnRoundTrips() {
+        final ToolExecutionRequest first = request("call_1", "runPipeline", "{\"dryRun\":true}");
+        final ToolExecutionRequest second = request("call_2", "launchPipeline", "{\"config\":\"a: '<b>' & \\\"c\\\"\"}");
+        final String approvalRequest = "{\"version\":1,\"toolCalls\":[{\"arguments\":\"a: '<b>' = \\\"c\\\"\"}]}";
+        final AiMessage waiting = AiMessage.builder()
+                .text("Launching.")
+                .toolExecutionRequests(List.of(first, second))
+                .attributes(Map.of(
+                        SIGNATURE_PREFIX + "call_1", "c2lnLTE=",
+                        AgentHistory.ATTRIBUTE_APPROVAL_REQUEST, approvalRequest))
+                .build();
+
+        final JsonArray json = toJson(List.of(waiting));
+        Assertions.assertEquals(3, json.size());
+        // on the first tool call of the turn only
+        Assertions.assertFalse(json.get(0).getAsJsonObject().has(AgentHistory.FIELD_APPROVAL_REQUEST));
+        Assertions.assertEquals(approvalRequest, json.get(1).getAsJsonObject().get(AgentHistory.FIELD_APPROVAL_REQUEST).getAsString());
+        Assertions.assertFalse(json.get(2).getAsJsonObject().has(AgentHistory.FIELD_APPROVAL_REQUEST));
+
+        final List<ChatMessage> restored = AgentHistory.toMessages(json);
+        Assertions.assertEquals(List.of(waiting), restored);
+        Assertions.assertEquals(approvalRequest, AgentHistory.approvalRequest(restored.getFirst()).orElseThrow());
+
+        Assertions.assertTrue(AgentHistory.approvalRequest(AiMessage.from("done")).isEmpty());
+        Assertions.assertTrue(AgentHistory.approvalRequest(AiMessage.from(first)).isEmpty());
+        Assertions.assertTrue(AgentHistory.approvalRequest(UserMessage.from("hi")).isEmpty());
+    }
+
+    @Test
+    public void testAnswerOpenCalls() {
+        final ToolExecutionRequest first = request("call_1", "readDocs", "{}");
+        final ToolExecutionRequest second = request("call_2", "launchPipeline", "{}");
+        final ToolExecutionRequest third = request("call_3", "runPipeline", "{}");
+        final ToolExecutionRequest fourth = request("call_4", "launchPipeline", "{}");
+        final List<ChatMessage> messages = List.of(
+                UserMessage.from("launch it"),
+                AiMessage.from(first),
+                ToolExecutionResultMessage.from(first, "docs"),
+                AiMessage.from(List.of(second, third)),
+                UserMessage.from("wait"),
+                AiMessage.from("done"),
+                AiMessage.from(fourth));
+
+        final List<ChatMessage> answered = AgentHistory.answerOpenCalls(messages, "NOT RUN");
+        Assertions.assertEquals(List.of(
+                messages.get(0),
+                messages.get(1),
+                messages.get(2),
+                messages.get(3),
+                ToolExecutionResultMessage.from(second, "NOT RUN"),
+                ToolExecutionResultMessage.from(third, "NOT RUN"),
+                messages.get(4),
+                messages.get(5),
+                messages.get(6),
+                ToolExecutionResultMessage.from(fourth, "NOT RUN")), answered);
+        // nothing is open any more
+        Assertions.assertEquals(answered, AgentHistory.answerOpenCalls(answered, "other"));
+    }
+
     @Test
     public void testUnknownRoleIsSkipped() {
         final JsonArray history = JsonParser.parseString("""

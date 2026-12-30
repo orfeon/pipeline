@@ -11,7 +11,10 @@ Pipeline Builder's built-in agent runs, exposed to any MCP host.
   completions), one prompt.
 - The Pipeline Builder agent's tools are thin wrappers over the same implementations
   (`McpToolBridge`); an agent tool is the camelCase form of the MCP tool name (`run-pipeline` /
-  `runPipeline`), so everything below applies to both.
+  `runPipeline`), so everything below applies to both. One thing differs: the agent launches a job or runs
+  a pipeline for real only after the user
+  [approved the call in the Builder](server.md#what-the-agent-asks-you-to-approve), while an MCP client
+  asks its user by its own rules.
 
 ## Protocol
 
@@ -329,6 +332,8 @@ input schema.
 - Everything the tools do — launching jobs, reading Dataflow / Cloud Run state and Cloud Logging — runs
   with the **server's** service account (see [IAM](server.md#iam-for-the-servers-service-account)), not
   the connected user's; with the local server it is your application-default credentials.
+- `run-pipeline` with `dryRun: true` launches nothing, but for a few configs it
+  [changes something outside](../exec/README.md#what-a-dry-run-changes).
 - `run-pipeline` without `dryRun` executes inside the server process (DirectRunner, bounded by
   `MERCARI_PIPELINE_WAIT_SECONDS`); use it for small test data, `launch-pipeline` for real runs.
 - The tools return plain text; clients that require structured results get the JSON as text content.

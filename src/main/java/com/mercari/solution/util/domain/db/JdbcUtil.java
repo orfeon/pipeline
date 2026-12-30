@@ -1,6 +1,7 @@
 package com.mercari.solution.util.domain.db;
 
 import com.mercari.solution.util.DateTimeUtil;
+import com.mercari.solution.util.pipeline.AssemblyEffects;
 import com.mercari.solution.util.schema.AvroSchemaUtil;
 import com.mercari.solution.util.schema.converter.ResultSetToRecordConverter;
 import com.mercari.solution.util.domain.db.stmt.PreparedStatementTemplate;
@@ -55,6 +56,16 @@ public class JdbcUtil {
             "OF","ON","OR","ORDER","OUTER","OVER","PARTITION","PRECEDING","PROTO","RANGE");
 
 
+    /** Databases that run in a server of their own. Others, such as H2, open in this process and run SQL of their URL. */
+    private static final List<String> SERVER_URLS = List.of("jdbc:postgresql:", "jdbc:mysql:");
+
+    /** Call it before connecting: pipelines connect while they are assembled, to find out schemas. */
+    static void checkConnect(final String url) {
+        if(url == null || SERVER_URLS.stream().noneMatch(url::startsWith)) {
+            AssemblyEffects.require("the URL of a database other than PostgreSQL and MySQL can run code in this process");
+        }
+    }
+
     public static CloseableDataSource createDataSource(
             final String driverClassName,
             final String url,
@@ -71,6 +82,7 @@ public class JdbcUtil {
             final String password,
             final boolean readOnly) {
 
+        checkConnect(url);
         final HikariConfig config = new HikariConfig();
         config.setDriverClassName(driverClassName);
         config.setJdbcUrl(url);
@@ -90,6 +102,7 @@ public class JdbcUtil {
             final String password,
             final String table) throws SQLException {
 
+        checkConnect(url);
         try {
             Class.forName(driverClassName);
             try(final Connection connection = DriverManager.getConnection(url, username, password)) {
@@ -142,6 +155,7 @@ public class JdbcUtil {
             final String query,
             final List<String> prepareCalls) throws Exception {
 
+        checkConnect(url);
         try {
             Class.forName(driverClassName);
             try(final Connection connection = DriverManager.getConnection(url, username, password)) {
@@ -157,6 +171,9 @@ public class JdbcUtil {
             final String query,
             final List<String> prepareCalls) throws SQLException {
 
+        if(prepareCalls != null && !prepareCalls.isEmpty()) {
+            AssemblyEffects.require("finding out the schema of the query runs the statements of prepareCalls on the database");
+        }
         for(final String prepareCall : Optional.ofNullable(prepareCalls).orElseGet(List::of)) {
             try(final CallableStatement statement = connection
                     .prepareCall(prepareCall, ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY)) {

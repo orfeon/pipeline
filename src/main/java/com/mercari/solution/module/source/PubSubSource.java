@@ -223,7 +223,8 @@ public class PubSubSource extends Source {
         }
         */
 
-        if(parameters.seek != null) {
+        if(parameters.seek != null && AssemblyEffects.allows(
+                "source " + getName() + " moves the position of the subscription " + parameters.subscription + " (seek)")) {
             try {
                 final SeekResponse seekResponse = PubSubUtil.seek(parameters.subscription, parameters.seek.time, parameters.seek.snapshot);
                 LOG.info("PubSub source module {} executed seek request: {} for subscription: {}, response: {}",

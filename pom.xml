@@ -81,8 +81,11 @@
     <jamm.version>0.4.0</jamm.version>
 
     <jetty.version>12.1.15</jetty.version>
-    <mcp.version>2.2.0</mcp.version>
-    <langchain4j.version>1.22.0</langchain4j.version>
+    <mcp.version>2.2.1</mcp.version>
+    <langchain4j.version>1.25.1</langchain4j.version>
+    <!-- The LangChain4j modules still published as beta (google-genai, test): released together with
+         langchain4j.version, but the beta number is their own. -->
+    <langchain4j-beta.version>1.25.1-beta35</langchain4j-beta.version>
 
     <packaging>jar</packaging>
     <jib.entrypoint>INHERIT</jib.entrypoint>
@@ -393,8 +396,10 @@
         <jib.image>jetty:${jetty.version}-jdk21</jib.image>
         <jib.appRoot>/var/lib/jetty/webapps/ROOT</jib.appRoot>
         <!-- mvn jetty:run listens on loopback only: the local server has no authentication and runs pipelines with
-             the developer's credentials. Override with -Djetty.http.host=0.0.0.0 to expose it deliberately. -->
+             the developer's credentials. Override with -Djetty.http.host=0.0.0.0 to expose it deliberately.
+             The port has to be named too: a connector configured without one listens on a random port. -->
         <jetty.http.host>127.0.0.1</jetty.http.host>
+        <jetty.http.port>8080</jetty.http.port>
       </properties>
       <dependencies>
         <dependency>
@@ -406,6 +411,13 @@
           <groupId>org.apache.beam</groupId>
           <artifactId>beam-runners-google-cloud-dataflow-java</artifactId>
           <scope>runtime</scope>
+        </dependency>
+        <!-- MockChatModel for the tests of the agent -->
+        <dependency>
+          <groupId>dev.langchain4j</groupId>
+          <artifactId>langchain4j-test</artifactId>
+          <version>${langchain4j-beta.version}</version>
+          <scope>test</scope>
         </dependency>
       </dependencies>
       <build>
@@ -475,6 +487,7 @@
             <configuration>
               <httpConnector>
                 <host>${jetty.http.host}</host>
+                <port>${jetty.http.port}</port>
               </httpConnector>
               <webApp>
                 <resourceBases>
@@ -1142,7 +1155,7 @@
     <dependency>
       <groupId>dev.langchain4j</groupId>
       <artifactId>langchain4j-google-genai</artifactId>
-      <version>${langchain4j.version}-beta32</version>
+      <version>${langchain4j-beta.version}</version>
     </dependency>
 
   </dependencies>
