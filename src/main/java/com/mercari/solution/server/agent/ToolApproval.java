@@ -1,6 +1,7 @@
 package com.mercari.solution.server.agent;
 
 import com.google.common.hash.Hashing;
+import com.mercari.solution.config.Config;
 import com.mercari.solution.server.agent.tool.PipelineExecutor;
 import com.mercari.solution.server.agent.tool.PipelineLauncher;
 import dev.langchain4j.exception.ToolArgumentsException;
@@ -36,11 +37,15 @@ final class ToolApproval {
 
     /** What the user has to approve. A call of any other tool runs at once. */
     static final ToolCallPolicy POLICY = ToolCallPolicy.forEachToolCall((call, request) -> switch (call.toolName()) {
-        case PipelineLauncher.NAME -> ToolCallPolicyDecision.requireApproval(
+        case PipelineLauncher.NAME -> requireApproval(call,
                 "Submits a job that runs this config: it reads from its sources and writes to its sinks.");
         case PipelineExecutor.NAME -> checkRun(call);
         default -> ToolCallPolicyDecision.allow();
     });
+
+    /** Added to the reason when the call names the place of a config. */
+    static final String REFERENCE = "The config below is only a reference: "
+            + "check what it holds before you approve, because it is not shown here.";
 
     /** The result the model gets for a run that does not say whether it is a dry run: it can repeat the call. */
     static final String UNCLEAR_RUN = "ERROR: the call did not run. Set dryRun to true to validate the config only, "
@@ -76,20 +81,31 @@ final class ToolApproval {
 
     /** A dry run may run at once. Only a plain {@code true} makes one: the arguments are what the model wrote. */
     private static ToolCallPolicyDecision checkRun(final RequestedToolCall call) {
-        Object dryRun;
-        try {
-            dryRun = call.toolArgumentsAsMap().get("dryRun");
-        } catch (final ToolArgumentsException e) {
-            dryRun = null;
-        }
+        final Object dryRun = argument(call, "dryRun");
         if (Boolean.TRUE.equals(dryRun)) {
             return ToolCallPolicyDecision.allow();
         }
         if (Boolean.FALSE.equals(dryRun)) {
-            return ToolCallPolicyDecision.requireApproval(
+            return requireApproval(call,
                     "Runs this config on the server, not as a dry run: it reads from its sources and writes to its sinks.");
         }
         return ToolCallPolicyDecision.deny(UNCLEAR_RUN);
+    }
+
+    /** The user can judge only what the builder shows, so the reason says when that is not the config itself. */
+    private static ToolCallPolicyDecision requireApproval(final RequestedToolCall call, final String reason) {
+        return ToolCallPolicyDecision.requireApproval(
+                argument(call, "config") instanceof String config && Config.isReference(config)
+                        ? reason + " " + REFERENCE : reason);
+    }
+
+    /** An argument as the model wrote it, null when there is none or the arguments cannot be read. */
+    private static Object argument(final RequestedToolCall call, final String name) {
+        try {
+            return call.toolArgumentsAsMap().get(name);
+        } catch (final ToolArgumentsException e) {
+            return null;
+        }
     }
 
     /** Whether the user approved the call: only a call whose id came back is approved. */

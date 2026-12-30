@@ -129,6 +129,9 @@ pipeline on the canvas, the runner and the launch parameters. Nothing of the age
 have decided. A call you reject does not run, and neither does one that still waits when you write the
 next message. Dry runs, documentation, source code and job lookups need no approval.
 
+When the agent passes a reference in place of a config (such as a `gs://` path), the pane shows the reference
+and says so: check what it holds before you approve.
+
 An approval counts once: the server refuses a request that was already answered, for example in a second
 tab. Each instance of the server knows only the requests it answered itself.
 

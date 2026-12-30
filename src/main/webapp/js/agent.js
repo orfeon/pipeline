@@ -18,6 +18,7 @@
 import { $id, on, escapeHtml, setStatus, postJson, dumpYaml } from './util.js';
 import { highlightNodeByName } from './canvas.js';
 import { flushEditor } from './editor.js';
+import { saveWorkspaceNow } from './autosave.js';
 import * as workspace from './workspace.js';
 import { showView } from './views.js';
 
@@ -870,6 +871,8 @@ function agentRequest(body, timeoutMs, placeholders) {
             : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     }
     persistChat();
+    // the delayed save would let a reload right after a decision restore the request, and the call could run twice
+    if (body.approvedToolCalls) saveWorkspaceNow();
     body.conversationId = agentConversationId;
     const canvasYaml = agentGetCanvasConfigYaml();
     if (canvasYaml) {

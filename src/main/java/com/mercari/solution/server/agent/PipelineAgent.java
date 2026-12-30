@@ -23,6 +23,7 @@ import dev.langchain4j.service.SystemMessage;
 import dev.langchain4j.service.UserMessage;
 import dev.langchain4j.service.V;
 import dev.langchain4j.service.tool.ToolErrorHandlerResult;
+import dev.langchain4j.service.tool.ToolExecutionErrorHandler;
 import dev.langchain4j.service.tool.policy.PendingToolCall;
 import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
 import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
@@ -159,6 +160,8 @@ public interface PipelineAgent {
                 .toolCallPolicy(ToolApproval.POLICY)
                 // a call the model wrote wrong arguments for is the model's to correct, not the end of the turn
                 .toolArgumentsErrorHandler((error, context) -> ToolErrorHandlerResult.text("ERROR: " + error.getMessage()))
+                // the default of LangChain4j, which is going to change
+                .toolExecutionErrorHandler(ToolExecutionErrorHandler.sendExceptionMessageToLlm())
                 .afterToolExecution(interactionLog::toolExecution)
                 .build();
     }

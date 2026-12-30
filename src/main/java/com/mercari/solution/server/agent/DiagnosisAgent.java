@@ -9,6 +9,8 @@ import dev.langchain4j.service.AiServices;
 import dev.langchain4j.service.SystemMessage;
 import dev.langchain4j.service.UserMessage;
 import dev.langchain4j.service.V;
+import dev.langchain4j.service.tool.ToolErrorHandlerResult;
+import dev.langchain4j.service.tool.ToolExecutionErrorHandler;
 
 /**
  * Autonomous diagnosis agent for failed Dataflow jobs. Unlike PipelineAgent (interactive
@@ -30,6 +32,9 @@ public interface DiagnosisAgent {
                         CodeReader.create(),
                         JobTools.create()
                 )
+                // as for PipelineAgent: a tool that fails tells the model, and the diagnosis goes on
+                .toolArgumentsErrorHandler((error, context) -> ToolErrorHandlerResult.text("ERROR: " + error.getMessage()))
+                .toolExecutionErrorHandler(ToolExecutionErrorHandler.sendExceptionMessageToLlm())
                 .build()
                 .diagnose(facts);
     }

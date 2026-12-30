@@ -50,7 +50,7 @@ Import graph (acyclic; `util.js` / `workspace.js` at the bottom, `main.js` at th
 main.js ─→ canvas.js, editor.js, views.js, explorer.js, modals.js, result.js, agent.js, autosave.js, workspace
 explorer.js ─→ util, canvas, editor, modals, views, workspace
 views.js ─→ util, canvas, editor   (announces `view-changed` on document; the explorer listens)
-agent.js  ─→ util, canvas, views, workspace
+agent.js  ─→ util, canvas, editor, views, autosave, workspace
 modals.js ─→ util, monaco, canvas, result, workspace
 editor.js ─→ util, monaco, workspace
 result.js ─→ util, canvas, workspace
@@ -203,7 +203,8 @@ The agent is the pipeline's co-author, so it lives in a persistent right pane
 `localStorage` (key `mercari-pipeline-workspace`) with a 1s debounce, and restores it
 on page load (`workspace.setConfig(config, 'restore', positions)`), so a reload does
 not lose work. It simply subscribes to the store, so every mutation from any view
-(canvas edits, editor/agent apply, system/options) is covered. A corrupted or empty
+(canvas edits, editor/agent apply, system/options) is covered. A decision about a waiting
+tool call is saved at once (`saveWorkspaceNow`), before it is sent. A corrupted or empty
 saved payload is ignored (startup falls back to a blank canvas).
 
 ## Data Loading Strategy

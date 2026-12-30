@@ -226,6 +226,19 @@ public class PipelineAgentTest {
         }
     }
 
+    /** The user must learn that the builder shows the place of the config, not the config. */
+    @Test
+    public void testReasonNamesReference() {
+        for (final String config : List.of(
+                "gs://bucket/config.yaml", "ar://bucket/config", "data:c291cmNlczogW10=",
+                "projects/p/locations/global/parameters/c/versions/1", "projects/p/subscriptions/s", "pom.xml", CONFIG, "")) {
+            final JsonArray answer = new Conversation().say(MockChatModel.thatCallsTool("launchPipeline",
+                    Map.of("config", config, "runner", "noSuchRunner")), "launch it");
+            final String reason = waitingCalls(answer).getFirst().get("approvalRequiredReason").getAsString();
+            Assertions.assertEquals(!config.equals(CONFIG) && !config.isEmpty(), reason.endsWith(ToolApproval.REFERENCE), config);
+        }
+    }
+
     /** Every tool that does more than read must wait for the user, also one that is added to the agent later. */
     @Test
     public void testToolsThatActNeedApproval() {

@@ -444,6 +444,23 @@ public class Config implements Serializable {
         return content;
     }
 
+    /** Whether {@link #readContent} takes the text for the place of a config, and not for the config itself. */
+    public static boolean isReference(final String configParam) {
+        if(ResourceUtil.isStorageUri(configParam)
+                || ParameterManagerUtil.isParameterVersionResource(configParam)
+                || configParam.startsWith("ar://")
+                || configParam.startsWith("data:")
+                || PubSubUtil.isSubscriptionResource(configParam)) {
+            return true;
+        }
+        try {
+            final Path path = Paths.get(configParam);
+            return Files.exists(path) && !Files.isDirectory(path);
+        } catch (final Throwable e) {
+            return false;
+        }
+    }
+
     public static Config parse(final String configText, final String context, final Format format, final String[] args) {
         final Map<String, String> templateArgs = extractArgs(args);
         return parse(configText, context, format, templateArgs);
