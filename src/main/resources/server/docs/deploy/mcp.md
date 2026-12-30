@@ -332,6 +332,8 @@ input schema.
 - Everything the tools do — launching jobs, reading Dataflow / Cloud Run state and Cloud Logging — runs
   with the **server's** service account (see [IAM](server.md#iam-for-the-servers-service-account)), not
   the connected user's; with the local server it is your application-default credentials.
+- `run-pipeline` with `dryRun: true` launches nothing, but for a few configs it
+  [changes something outside](../exec/README.md#what-a-dry-run-changes).
 - `run-pipeline` without `dryRun` executes inside the server process (DirectRunner, bounded by
   `MERCARI_PIPELINE_WAIT_SECONDS`); use it for small test data, `launch-pipeline` for real runs.
 - The tools return plain text; clients that require structured results get the JSON as text content.

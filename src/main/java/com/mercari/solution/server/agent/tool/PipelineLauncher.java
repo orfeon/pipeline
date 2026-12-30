@@ -29,7 +29,7 @@ public class PipelineLauncher {
             @P(name = "environment", description = "flexTemplate (dataflow) | cloudRunJob | cloudRunWorkerPool (direct, prism) | dataprocServerless (spark) (default: the runner's default)", required = false) String environment,
             @P(name = "parameters", description = "Launch parameters as a JSON object string: project, region, jobName, serviceAccount, templateLocation, workerMachineType, numWorkers, maxNumWorkers, diskSizeGb, taskTimeout, wait, ...", required = false) String parameters,
             @P(name = "args", description = "Template arguments as a JSON object string", required = false) String args) {
-        return McpToolBridge.call("launch-pipeline", McpToolBridge.args(
+        return McpToolBridge.callApproved("launch-pipeline", McpToolBridge.args(
                 "config", config, "runner", runner, "environment", environment,
                 "parameters", blankToNull(parameters), "args", blankToNull(args)), "SUCCESS: launched\n");
     }

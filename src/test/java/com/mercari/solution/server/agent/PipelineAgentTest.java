@@ -6,6 +6,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mercari.solution.server.mcp.tool.Tool;
+import com.mercari.solution.util.pipeline.AssemblyEffects;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.AiMessage;
@@ -224,6 +225,18 @@ public class PipelineAgentTest {
             Assertions.assertEquals(List.of(), waitingCalls(answer), arguments);
             Assertions.assertEquals(List.of(), conversation.events, arguments);
         }
+    }
+
+    /** Nobody approves a dry run, so it may only read: this config would be taken off the subscription. */
+    @Test
+    public void testDryRunOnlyReads() {
+        final JsonArray answer = new Conversation().say(MockChatModel
+                .thatCallsTool("runPipeline", Map.of("config", "projects/myproject/subscriptions/configs", "dryRun", true))
+                .thenResponds("Use the Dry Run button."), "check it");
+        Assertions.assertEquals(List.of(), waitingCalls(answer));
+        final String result = resultOf(answer, "tool_call_1");
+        Assertions.assertTrue(result.startsWith("ERROR") && result.contains(AssemblyEffects.REFUSED), result);
+        Assertions.assertEquals("Use the Dry Run button.", lastText(answer));
     }
 
     /** The user must learn that the builder shows the place of the config, not the config. */

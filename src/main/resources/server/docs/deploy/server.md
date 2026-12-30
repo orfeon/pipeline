@@ -127,7 +127,16 @@ wrote, such as job logs. It therefore makes two kinds of calls only after you ap
 The agent pane shows such a call with everything it would run with: the config, its difference from the
 pipeline on the canvas, the runner and the launch parameters. Nothing of the agent's answer runs until you
 have decided. A call you reject does not run, and neither does one that still waits when you write the
-next message. Dry runs, documentation, source code and job lookups need no approval.
+next message.
+
+Dry runs, documentation, source code and job lookups need no approval, because there the agent may only read.
+A few configs [change something outside](../exec/README.md#what-a-dry-run-changes) even in a dry run. A dry run
+that the agent makes leaves this out, or is refused if the config cannot be checked without it. It is also
+refused if the config connects to a database other than PostgreSQL and MySQL or loads SQL functions from a jar,
+because both can run code in the server. The agent tells you, and the **Dry Run** button has no such limits.
+
+A dry run of the agent still reads what the config names with the server's credentials, secrets and databases
+included, so give the server's service account no more than it needs.
 
 When the agent passes a reference in place of a config (such as a `gs://` path), the pane shows the reference
 and says so: check what it holds before you approve.

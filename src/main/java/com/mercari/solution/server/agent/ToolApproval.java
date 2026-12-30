@@ -2,6 +2,7 @@ package com.mercari.solution.server.agent;
 
 import com.google.common.hash.Hashing;
 import com.mercari.solution.config.Config;
+import com.mercari.solution.server.agent.tool.McpToolBridge;
 import com.mercari.solution.server.agent.tool.PipelineExecutor;
 import com.mercari.solution.server.agent.tool.PipelineLauncher;
 import dev.langchain4j.exception.ToolArgumentsException;
@@ -25,7 +26,7 @@ import java.util.Set;
  * <p>The agent reads text that other people wrote (job logs, configs, records), so a model can be talked into a call
  * the user never asked for. The calls that act outside the conversation — launching a job, running a pipeline for
  * real — therefore wait until the user saw them in the builder and approved them. Everything else (docs, source code,
- * job lookups, dry runs) runs at once.
+ * job lookups, dry runs) runs at once, but it may only read: see {@link McpToolBridge#call}.
  *
  * <p>LangChain4j suspends a model turn that holds such a call: none of the turn's calls run, and the turn is marked
  * with a request for approval. The server keeps no conversation, so the request travels with the turn in the history

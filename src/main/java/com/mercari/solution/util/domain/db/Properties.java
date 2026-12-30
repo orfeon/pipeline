@@ -70,6 +70,7 @@ public class Properties implements Serializable {
     public static HikariDataSource createDataSource(
             final Properties properties) {
 
+        JdbcUtil.checkConnect(properties.url);
         final HikariConfig config = new HikariConfig();
         config.setJdbcUrl(properties.url);
         if(properties.driver != null) {

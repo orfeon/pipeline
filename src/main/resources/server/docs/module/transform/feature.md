@@ -3046,7 +3046,8 @@ output:
   a market baseline's `emit` copy survives `derivedFrom:market`). A column kept only as a role gets no
   `<name>_isnull` indicator under `nullPolicy: indicator` — the flag would be a feature column the
   projection never admitted.
-- **manifest** writes `manifest.json` at assembly (a dry run writes it too): `planHash`, **`outputHash`**
+- **manifest** writes `manifest.json` at assembly (a dry run writes it too, but not one that the agent
+  of the Pipeline Builder makes): `planHash`, **`outputHash`**
   (plan hash + emitted names + roles + include content — the identity of the output table, since a
   projection does not change the plan hash), `roles` (with the resolved column / keys), `include` (source,
   hash, listed and unknown names), `fields` (pass-through input fields with `scope: input`, source / kind /

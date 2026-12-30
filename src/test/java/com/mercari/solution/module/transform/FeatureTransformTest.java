@@ -2006,6 +2006,19 @@ public class FeatureTransformTest {
                         + "        manifest: " + manifest + "\n");
     }
 
+    /** A dry run of the Pipeline Builder's agent may only read: the plan is compiled, the manifest is not written. */
+    @Test
+    public void testManifestIsLeftOut() throws java.io.IOException {
+        final String manifest = "target/feature-manifests/" + java.util.UUID.randomUUID() + "/manifest.json";
+        final Config config = Config.load(AUDIT_SOURCE_CONFIG + contractConfig(manifest));
+        final List<String> leftOut = new java.util.ArrayList<>();
+        final Map<String, MCollection> outputs = com.mercari.solution.util.pipeline.AssemblyEffects
+                .without(leftOut, () -> MPipeline.apply(pipeline, config));
+        Assertions.assertNotNull(outputs.get("features").getSchema().getField("f_price_per_unit"));
+        Assertions.assertEquals(List.of("transform features writes its manifest to " + manifest), leftOut);
+        Assertions.assertFalse(java.nio.file.Files.exists(java.nio.file.Path.of(manifest)));
+    }
+
     @Test
     public void testManifestIncludeAndObservedAtAudit() throws java.io.IOException {
         Assertions.assertEquals(5, AUDIT_SOURCE_CONFIG.split("snapshot_time: \"").length - 1);

@@ -10,6 +10,7 @@ import com.mercari.solution.util.cloud.google.PubSubUtil;
 import com.mercari.solution.util.domain.file.ResourceUtil;
 import com.mercari.solution.util.domain.file.JsonUtil;
 import com.mercari.solution.util.domain.file.YamlUtil;
+import com.mercari.solution.util.pipeline.AssemblyEffects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -416,6 +417,7 @@ public class Config implements Serializable {
             content = new String(Base64.getDecoder().decode(configParam.replaceFirst("data:", "")), StandardCharsets.UTF_8);
         } else if(PubSubUtil.isSubscriptionResource(configParam)) {
             LOG.info("config parameter is PubSub Subscription: {}", configParam);
+            AssemblyEffects.require("loading the config takes a message off the subscription " + configParam);
             content = PubSubUtil.getTextMessage(configParam);
             if(content == null) {
                 return null;

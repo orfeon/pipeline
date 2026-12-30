@@ -7,6 +7,7 @@ import com.mercari.solution.config.Config;
 import com.mercari.solution.module.*;
 import com.mercari.solution.module.Module;
 import com.mercari.solution.util.domain.file.ResourceUtil;
+import com.mercari.solution.util.pipeline.AssemblyEffects;
 import com.mercari.solution.util.pipeline.OptionUtil;
 import com.mercari.solution.util.pipeline.Union;
 import com.mercari.solution.util.pipeline.feature.*;
@@ -62,7 +63,8 @@ public class FeatureTransform extends Transform {
 
         final DataType outputType = Optional.ofNullable(getOutputType()).orElse(DataType.AVRO);
         final Schema outputSchema = FeatureStages.createOutputSchema(plan, inputSchema, outputType);
-        if (plan.getSpec().output.manifest != null) {
+        if (plan.getSpec().output.manifest != null && AssemblyEffects.allows(
+                "transform " + getName() + " writes its manifest to " + plan.getSpec().output.manifest)) {
             // the data contract of the output table is decided here, so it is written here (a dry run too);
             // the run manifest (row counts, observedAt audit) is written by the engine at finalize
             final java.util.Set<String> passThrough = FeatureStages.passThroughInputs(plan, inputSchema);

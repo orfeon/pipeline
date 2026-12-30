@@ -168,7 +168,9 @@ transform/sink consuming them via `inputs` gets an assembly-time warning (see
   `io.modelcontextprotocol.server.McpServer*` / `.spec` types; the header validator in
   `io.modelcontextprotocol.server.transport` is shared with the modern transport).
 - `PipelineWebhookServer.java`, `agent/` (PipelineAgent + tools; `ToolApproval`: a launch or a run that is not dry waits
-  for the user's approval in the Builder — add every new agent tool that does more than read to it). Docs served from
+  for the user's approval in the Builder — add every new agent tool that does more than read to it. The calls that need
+  no approval run in `util/pipeline/AssemblyEffects.without`: code that changes something outside while a config is loaded
+  or a pipeline assembled asks `AssemblyEffects` first, and `server/docs/exec/README.md` lists it). Docs served from
   `src/main/resources/server/docs/`.
 - `launch/` — `/api/launch` targets: `Launcher` SPI keyed `runner/environment` (`dataflow/flexTemplate`,
   `direct/cloudRunJob`, `direct/cloudRunWorkerPool`, `spark/dataprocServerless`), `LaunchDefaults` (the only
