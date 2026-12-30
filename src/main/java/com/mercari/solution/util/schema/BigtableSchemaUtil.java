@@ -695,49 +695,77 @@ public class BigtableSchemaUtil {
         }
     }
 
-    public static MElement convert(
+    /**
+     * The changes of a mutation as values of {@link #createChangeRecordMutationSchema()}: one element for each cell
+     * that was written, and one for each column or column family that was deleted.
+     */
+    public static List<MElement> convert(
             final ChangeStreamMutation mutation,
+            final String instanceId,
+            final String tableId,
             final Instant timestamp) {
 
-        ChangeStreamMutation.MutationType a = mutation.getType();
-
-        final Map<String, Object> primitiveValues = new HashMap<>();
-        primitiveValues.put("rowKey", mutation.getRowKey().asReadOnlyByteBuffer());
-        primitiveValues.put("commitTimestamp", DateTimeUtil.toEpochMicroSecond(mutation.getCommitTime()));
-        primitiveValues.put("tieBreaker", mutation.getTieBreaker());
-        primitiveValues.put("sourceCluster", mutation.getSourceClusterId());
-        primitiveValues.put("estimatedLowWatermarkTime", DateTimeUtil.toEpochMicroSecond(mutation.getEstimatedLowWatermarkTime()));
-
-        final List<Map<String,Object>> entriesPrimitiveValues = new ArrayList<>();
+        final List<MElement> elements = new ArrayList<>();
         for(final Entry entry : mutation.getEntries()) {
-            final Map<String, Object> entryPrimitiveValues = new HashMap<>();
+            final Map<String, Object> primitiveValues = new HashMap<>();
+            primitiveValues.put("rowKey", toByteBuffer(mutation.getRowKey()));
+            primitiveValues.put("modType", getModType(entry).id);
+            primitiveValues.put("isGC", ChangeStreamMutation.MutationType.GARBAGE_COLLECTION.equals(mutation.getType()));
+            primitiveValues.put("tieBreaker", mutation.getTieBreaker());
+            primitiveValues.put("commitTimestamp", DateTimeUtil.toEpochMicroSecond(mutation.getCommitTime()));
+            primitiveValues.put("sourceInstance", instanceId);
+            primitiveValues.put("sourceCluster", mutation.getSourceClusterId());
+            primitiveValues.put("sourceTable", tableId);
             switch (entry) {
                 case SetCell setCell -> {
-                    entryPrimitiveValues.put("familyName", setCell.getFamilyName());
-                    entryPrimitiveValues.put("qualifier", setCell.getQualifier().asReadOnlyByteBuffer());
-                    entryPrimitiveValues.put("value", setCell.getValue().asReadOnlyByteBuffer());
-                    entryPrimitiveValues.put("timestamp", setCell.getTimestamp());
-                    entryPrimitiveValues.put("modType", ModType.SET_CELL.id);
-                    entriesPrimitiveValues.add(entryPrimitiveValues);
+                    primitiveValues.put("columnFamily", setCell.getFamilyName());
+                    primitiveValues.put("column", toByteBuffer(setCell.getQualifier()));
+                    primitiveValues.put("timestamp", setCell.getTimestamp());
+                    primitiveValues.put("value", toByteBuffer(setCell.getValue()));
                 }
-                case DeleteFamily deleteFamily -> {
-                    entryPrimitiveValues.put("familyName", deleteFamily.getFamilyName());
-                    entryPrimitiveValues.put("modType", ModType.DELETE_FAMILY.id);
-                    entriesPrimitiveValues.add(entryPrimitiveValues);
-                }
+                case DeleteFamily deleteFamily -> primitiveValues.put("columnFamily", deleteFamily.getFamilyName());
                 case DeleteCells deleteCells -> {
-                    entryPrimitiveValues.put("familyName", deleteCells.getFamilyName());
-                    entryPrimitiveValues.put("qualifier", deleteCells.getQualifier().asReadOnlyByteBuffer());
-                    entryPrimitiveValues.put("modType", ModType.DELETE_CELLS.id);
-                    entriesPrimitiveValues.add(entryPrimitiveValues);
+                    primitiveValues.put("columnFamily", deleteCells.getFamilyName());
+                    primitiveValues.put("column", toByteBuffer(deleteCells.getQualifier()));
+                    final Range.TimestampRange range = deleteCells.getTimestampRange();
+                    if(!Range.BoundType.UNBOUNDED.equals(range.getStartBound())) {
+                        primitiveValues.put("timestampFrom", range.getStart());
+                    }
+                    // the change stream sends 0 for a range without an end
+                    if(!Range.BoundType.UNBOUNDED.equals(range.getEndBound()) && range.getEnd() > 0) {
+                        primitiveValues.put("timestampTo", range.getEnd());
+                    }
                 }
-                default -> {}
+                case AddToCell addToCell -> putAggregateCell(
+                        primitiveValues, addToCell.getFamily(), addToCell.getQualifier(), addToCell.getTimestamp());
+                case MergeToCell mergeToCell -> putAggregateCell(
+                        primitiveValues, mergeToCell.getFamily(), mergeToCell.getQualifier(), mergeToCell.getTimestamp());
+                default -> throw new IllegalArgumentException("Not supported change stream entry: " + entry.getClass().getName());
             }
+            elements.add(MElement.of(primitiveValues, timestamp));
         }
+        return elements;
+    }
 
-        primitiveValues.put("entries", entriesPrimitiveValues);
+    /** The schema has no place for the input of an aggregation: the record names the cell only. */
+    private static void putAggregateCell(
+            final Map<String, Object> primitiveValues,
+            final String family,
+            final com.google.cloud.bigtable.data.v2.models.Value qualifier,
+            final com.google.cloud.bigtable.data.v2.models.Value timestamp) {
 
-        return MElement.of(primitiveValues, timestamp);
+        primitiveValues.put("columnFamily", family);
+        if(qualifier instanceof com.google.cloud.bigtable.data.v2.models.Value.RawValue rawValue) {
+            primitiveValues.put("column", toByteBuffer(rawValue.getValue()));
+        }
+        if(timestamp instanceof com.google.cloud.bigtable.data.v2.models.Value.RawTimestamp rawTimestamp) {
+            primitiveValues.put("timestamp", rawTimestamp.getValue());
+        }
+    }
+
+    /** Not {@link ByteString#asReadOnlyByteBuffer()}: the converters read the bytes with {@link ByteBuffer#array()}. */
+    private static ByteBuffer toByteBuffer(final ByteString byteString) {
+        return ByteBuffer.wrap(byteString.toByteArray());
     }
 
     public static Map<String, ColumnFamilyProperties> toMap(List<ColumnFamilyProperties> families) {

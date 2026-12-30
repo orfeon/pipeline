@@ -148,20 +148,43 @@ With `outputType: cell`, every cell becomes one output element with the followin
 
 ### Change stream parameters
 
-Read CDC events from a Bigtable change stream (`mode: changeDataCapture`). The output schema is a fixed change-record schema including fields such as `rowKey`, `commitTimestamp`, `tieBreaker`, `sourceCluster`, and the mutation contents.
+Read the changes of a table from its Bigtable change stream (`mode: changeDataCapture`). The output has a fixed schema, see [Change stream output schema](#change-stream-output-schema): the batch read parameters and a `schema` are not used.
 
 | parameter                              | optional | type    | description                                                                                                                                       |
 |----------------------------------------|----------|---------|-----------------------------------------------------------------------------------------------------------------------------------------------------|
 | changeStream.changeStreamName          | required | String  | Name of the change stream. Used to identify the reading pipeline (partition metadata is tracked per name).                                        |
 | changeStream.metadataProjectId         | optional | String  | Project ID for the change stream metadata table. Default: same as `projectId`.                                                                    |
 | changeStream.metadataInstanceId        | optional | String  | Instance ID for the change stream metadata table. Default: same as `instanceId`.                                                                  |
-| changeStream.metadataTableId           | optional | String  | Table ID for the change stream metadata table. Default: same as `tableId`.                                                                        |
+| changeStream.metadataTableId           | optional | String  | Table ID for the change stream metadata table. Default: `__change_stream_md_table`, the table that Beam creates for it. Do not specify the table that is read: the metadata would be written into it. |
 | changeStream.startTime                 | optional | String  | Timestamp to start reading change events from (datetime string, e.g. `2024-01-15T00:00:00Z`). If not set, reading starts from the current time.   |
-| changeStream.createOrUpdateMetadataTable | optional | Boolean | Whether to create or update the metadata table before reading.                                                                                  |
-| changeStream.existingPipelineOptions   | optional | Enum    | Behavior when a pipeline with the same `changeStreamName` already exists. Values: `RESUME_OR_NEW`, `RESUME_OR_FAIL`, `FAIL_IF_EXISTS`, `SKIP_CLEANUP`. |
-| changeStream.metadataTableAppProfileId | optional | String  | App profile ID to use for metadata table operations.                                                                                              |
+| changeStream.createOrUpdateMetadataTable | optional | Boolean | Whether to create or update the metadata table before reading. Default: `true`.                                                                 |
+| changeStream.existingPipelineOptions   | optional | Enum    | Behavior when a pipeline with the same `changeStreamName` already exists. Values: `RESUME_OR_NEW`, `RESUME_OR_FAIL`, `FAIL_IF_EXISTS`, `SKIP_CLEANUP`. Default: `FAIL_IF_EXISTS`, with which nothing is read if there was one. |
+| changeStream.metadataTableAppProfileId | optional | String  | App profile ID to use for metadata table operations. Default: same as `appProfileId`.                                                             |
 
-The top-level `appProfileId` is also applied to the change stream read when specified. For change streams, the app profile must use single-cluster routing with single-row transactions enabled.
+The top-level `appProfileId` is also applied to the change stream read. Default: `default`. For change streams, the app profile must use single-cluster routing with single-row transactions enabled.
+
+#### Change stream output schema
+
+One element is output for each cell that was written, and for each column or column family that was deleted. The changes that were made to a row at once have the same `rowKey`, `commitTimestamp` and `tieBreaker`.
+
+| field           | type    | description                                                                                                                          |
+|-----------------|---------|--------------------------------------------------------------------------------------------------------------------------------------|
+| rowKey          | Bytes   | Row key.                                                                                                                             |
+| modType         | Enum    | `SET_CELL`, `DELETE_FAMILY`, `DELETE_CELLS`, or `UNKNOWN`: a write to an aggregate cell, whose input is not part of the output.       |
+| isGC            | Boolean | `true` if the garbage collection deleted the cells.                                                                                  |
+| tieBreaker      | Integer | Of two changes to a cell with the same `commitTimestamp`, made on different clusters, the one with the larger value wins.            |
+| commitTimestamp | Long    | When the change was made (epoch microseconds).                                                                                       |
+| sourceInstance  | String  | The `instanceId` that is read.                                                                                                       |
+| sourceCluster   | String  | ID of the cluster where the change was made. Empty if `isGC` is `true`.                                                              |
+| sourceTable     | String  | The `tableId` that is read.                                                                                                          |
+| columnFamily    | String  | Column family name.                                                                                                                  |
+| column          | Bytes   | Column qualifier. Null for `DELETE_FAMILY`.                                                                                          |
+| timestamp       | Long    | Cell timestamp (epoch microseconds). Null for `DELETE_FAMILY` and `DELETE_CELLS`.                                                    |
+| timestampFrom   | Long    | `DELETE_CELLS` only: cells from this timestamp on were deleted (epoch microseconds).                                                 |
+| timestampTo     | Long    | `DELETE_CELLS` only: cells before this timestamp were deleted (epoch microseconds). Null if the range has no end.                    |
+| value           | Bytes   | `SET_CELL` only: the value that was written.                                                                                         |
+
+The event time of all elements is `1970-01-01T00:00:00Z`, as Beam does not set it for change streams. Use `commitTimestamp` for the time of a change.
 
 ## Examples
 

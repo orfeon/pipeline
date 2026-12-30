@@ -30,7 +30,7 @@ import java.util.Optional;
 @Source.Module(name="bigtable", schema=true)
 public class BigtableSource extends Source {
 
-    private static class Parameters implements Serializable {
+    static class Parameters implements Serializable {
 
         private String projectId;
         private String instanceId;
@@ -102,7 +102,7 @@ public class BigtableSource extends Source {
             }
         }
 
-        private void setDefaults() {
+        void setDefaults() {
             if(format == null && encoding != null && encoding.getFormat() != null) {
                 format = encoding.getFormat();
             }
@@ -138,6 +138,9 @@ public class BigtableSource extends Source {
             }
             if(outputType == null) {
                 outputType = OutputType.row;
+            }
+            if(changeStream != null) {
+                changeStream.setDefaults(this);
             }
         }
 
@@ -192,9 +195,8 @@ public class BigtableSource extends Source {
                 if(this.metadataInstanceId == null) {
                     this.metadataInstanceId = parentParameters.instanceId;
                 }
-                if(this.metadataTableId == null) {
-                    this.metadataTableId = parentParameters.tableId;
-                }
+                // Without a metadataTableId Beam uses a table of its own. It must not default to the table that is
+                // read: Beam would add its column families to it, and stream its own writes back as changes.
             }
 
         }
@@ -282,20 +284,29 @@ public class BigtableSource extends Source {
             final Parameters parameters,
             final MErrorHandler errorHandler) {
 
+        final PCollection<KV<ByteString, ChangeStreamMutation>> mutations = begin
+                .apply("ReadChangeStream", createReadChangeStreams(parameters));
+        return convertChangeStream(mutations, parameters, errorHandler);
+    }
+
+    MCollectionTuple convertChangeStream(
+            final PCollection<KV<ByteString, ChangeStreamMutation>> mutations,
+            final Parameters parameters,
+            final MErrorHandler errorHandler) {
+
         final Schema outputSchema = BigtableSchemaUtil.createChangeRecordMutationSchema();
 
         final TupleTag<MElement> outputTag = new TupleTag<>() {};
         final TupleTag<BadRecord> failuresTag = new TupleTag<>() {};
 
-        final PCollectionTuple outputs = begin
-                .apply("ReadChangeStream", createReadChangeStreams(parameters))
+        final PCollectionTuple outputs = mutations
                 .apply("ConvertToElement", ParDo
-                        .of(new ChangeStreamToElementDoFn(outputSchema, getFailFast(), failuresTag))
+                        .of(new ChangeStreamToElementDoFn(parameters, outputSchema, getFailFast(), failuresTag))
                         .withOutputTags(outputTag, TupleTagList.of(failuresTag)));
 
         errorHandler.addError(outputs.get(failuresTag));
 
-        return MCollectionTuple.of(outputs.get(outputTag), getSchema());
+        return MCollectionTuple.of(outputs.get(outputTag), outputSchema);
     }
 
     private static BigtableIO.Read createRead(final Parameters parameters) {
@@ -331,13 +342,15 @@ public class BigtableSource extends Source {
         return read;
     }
 
-    private static BigtableIO.ReadChangeStream createReadChangeStreams(
+    static BigtableIO.ReadChangeStream createReadChangeStreams(
             final Parameters parameters) {
 
         BigtableIO.ReadChangeStream readChangeStream = BigtableIO.readChangeStream()
                 .withProjectId(parameters.projectId)
                 .withInstanceId(parameters.instanceId)
                 .withTableId(parameters.tableId)
+                // Beam falls back to the same profile when it expands the read, but fails without one when it validates it
+                .withAppProfileId(Optional.ofNullable(parameters.appProfileId).orElse("default"))
                 .withChangeStreamName(parameters.changeStream.changeStreamName)
                 .withMetadataTableProjectId(parameters.changeStream.metadataProjectId)
                 .withMetadataTableInstanceId(parameters.changeStream.metadataInstanceId)
@@ -345,9 +358,6 @@ public class BigtableSource extends Source {
 
         if(parameters.changeStream.startTime != null) {
             readChangeStream = readChangeStream.withStartTime(DateTimeUtil.toJodaInstant(parameters.changeStream.startTime));
-        }
-        if(parameters.appProfileId != null) {
-            readChangeStream = readChangeStream.withAppProfileId(parameters.appProfileId);
         }
         if(parameters.changeStream.createOrUpdateMetadataTable != null) {
             readChangeStream = readChangeStream.withCreateOrUpdateMetadataTable(parameters.changeStream.createOrUpdateMetadataTable);
@@ -506,15 +516,20 @@ public class BigtableSource extends Source {
 
     private static class ChangeStreamToElementDoFn extends DoFn<KV<ByteString, ChangeStreamMutation>, MElement> {
 
+        private final String instanceId;
+        private final String tableId;
         private final Schema outputSchema;
         private final Boolean failFast;
         private final TupleTag<BadRecord> failureTag;
 
         ChangeStreamToElementDoFn(
+                final Parameters parameters,
                 final Schema outputSchema,
                 final Boolean failFast,
                 final TupleTag<BadRecord> failureTag) {
 
+            this.instanceId = parameters.instanceId;
+            this.tableId = parameters.tableId;
             this.outputSchema = outputSchema;
             this.failFast = failFast;
             this.failureTag = failureTag;
@@ -532,6 +547,7 @@ public class BigtableSource extends Source {
                 return;
             }
 
+            final List<MElement> outputs;
             try {
                 final ByteString rowKey = kv.getKey();
                 final ChangeStreamMutation mutation = kv.getValue();
@@ -539,9 +555,11 @@ public class BigtableSource extends Source {
                     return;
                 }
 
-                final MElement output = BigtableSchemaUtil.convert(mutation, c.timestamp());
-                final MElement output_ = output.convert(outputSchema, DataType.AVRO);
-                c.output(output_);
+                outputs = BigtableSchemaUtil
+                        .convert(mutation, instanceId, tableId, c.timestamp())
+                        .stream()
+                        .map(output -> output.convert(outputSchema, DataType.AVRO))
+                        .toList();
             } catch (final Throwable e) {
                 final Map<String, Object> values = new HashMap<>();
                 if(kv.getKey() != null) {
@@ -551,7 +569,11 @@ public class BigtableSource extends Source {
                 }
                 final BadRecord badRecord = processError("Failed to convert from bigtable change record to element", values, e, failFast);
                 c.output(failureTag, badRecord);
+                return;
             }
+
+            // only when all of them are converted: a mutation is either output as a whole or a failure
+            outputs.forEach(c::output);
         }
     }
 
